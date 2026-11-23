@@ -157,6 +157,23 @@ function schoolClock(now) {
 }
 
 /** คาบที่กำลังเรียนอยู่ของห้องนี้ + ช่องวิชาในคาบนั้น (null = ไม่มีตาราง หรือยังไม่เข้าคาบ) */
+/**
+ * โหมดอัตโนมัติควรทำงาน "เฉพาะในคาบเรียน" เท่านั้น
+ * ไม่งั้นนักเรียนวางเครื่องปิดจอทิ้งไว้ตอนกลางคืนก็เก็บขวดได้จนเต็มโควตาวัน
+ *
+ * ห้องที่ยังไม่มีตารางเรียนในระบบจะปล่อยผ่าน (ไม่งั้นโหมดอัตโนมัติใช้ไม่ได้เลย)
+ * ปิดกฎนี้ได้ด้วย AUTO_REQUIRE_CLASS=0 ถ้าโรงเรียนอยากให้เก็บนอกคาบได้
+ * หมายเหตุ: การกด "เริ่มโฟกัส" เองไม่ติดกฎนี้ เพราะนักเรียนตั้งใจกดเอง
+ */
+export const AUTO_REQUIRE_CLASS = !['0', 'false', 'no'].includes(
+  String(process.env.AUTO_REQUIRE_CLASS ?? '').toLowerCase(),
+);
+
+/** ห้องนี้มีตารางเรียนในระบบแล้วหรือยัง */
+function hasTimetable(ctx, classId) {
+  return Boolean(ctx.db.prepare('SELECT 1 AS ok FROM timetables WHERE class_id = ?').get(classId));
+}
+
 function currentPeriod(ctx, classId) {
   const row = ctx.db.prepare('SELECT data FROM timetables WHERE class_id = ?').get(classId);
   if (!row) return null;
@@ -246,7 +263,7 @@ function resolveAutoSubject(ctx, user, bodySubjectId = null) {
 }
 
 /** รูปร่างคำตอบของ GET /api/focus/suggest (คีย์ครบทุกครั้งเพื่อให้แอป Android อ่านง่าย) */
-function suggestView(resolved) {
+function suggestView(resolved, { canAutoStart = true } = {}) {
   return {
     subjectId: resolved.subject?.id ?? null,
     subjectName: resolved.subject?.name ?? null,
@@ -255,6 +272,8 @@ function suggestView(resolved) {
     dailyCapLeft: resolved.dailyCapLeft,
     focusSeconds: resolved.subject?.focus_seconds ?? null,
     inClass: resolved.inClass,
+    // โหมดอัตโนมัติเริ่มให้ตอนนี้ได้ไหม (นอกคาบเรียนจะเป็น false)
+    canAutoStart: canAutoStart && Boolean(resolved.subject),
     reason: resolved.reason,
   };
 }
@@ -286,7 +305,9 @@ export default [
       // บอกว่า "ถ้าปิดจอตอนนี้จะเก็บขวดให้วิชาอะไร" โดยยังไม่เริ่มเซสชัน
       const user = ctx.requireStudent();
       if (!user.classId) throw bad('บัญชีนี้ยังไม่ถูกจัดเข้าห้องเรียน', 'no_class');
-      return suggestView(resolveAutoSubject(ctx, user));
+      const resolved = resolveAutoSubject(ctx, user);
+      const blockedByClock = AUTO_REQUIRE_CLASS && !resolved.inClass && hasTimetable(ctx, user.classId);
+      return suggestView(resolved, { canAutoStart: !blockedByClock });
     },
   ],
 
@@ -308,6 +329,19 @@ export default [
       const testSeconds = readTestSeconds(ctx);
 
       const resolved = resolveAutoSubject(ctx, user, wanted);
+
+      // นอกคาบเรียน → ไม่เริ่มให้ (ดู AUTO_REQUIRE_CLASS)
+      if (AUTO_REQUIRE_CLASS && !resolved.inClass && hasTimetable(ctx, user.classId)) {
+        throw Object.assign(
+          new HttpError(
+            409,
+            'outside_class_hours',
+            'ตอนนี้ไม่ใช่คาบเรียนตามตารางของห้อง โหมดอัตโนมัติจะเริ่มให้เองเมื่อถึงคาบ',
+          ),
+          { retryAfter: 900 },
+        );
+      }
+
       if (!resolved.subject) {
         if (resolved.reason === 'no_subjects') {
           throw new HttpError(404, 'no_subjects', 'ห้องเรียนของคุณยังไม่มีวิชาที่เปิดให้เก็บขวด');

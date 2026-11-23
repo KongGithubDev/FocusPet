@@ -1022,3 +1022,75 @@ describe('โหมดทดสอบ: ย่อเวลาโฟกัสแ�
     }
   });
 });
+
+/* ------------------------------------ โหมดอัตโนมัติต้องอยู่ในคาบเรียนเท่านั้น */
+
+describe('โหมดอัตโนมัติ: นอกคาบเรียนต้องไม่เริ่มให้', () => {
+  const TIMETABLE = {
+    school: 'โรงเรียนทดสอบ',
+    klass: 'ห้องคาบเรียน',
+    periods: [{ no: 1, start: '08:30', end: '09:20', label: '08.30–09.20' }],
+    days: [{ day: 1, name: 'จันทร์', short: 'จ', slots: {} }],
+  };
+
+  test('มีตารางเรียนแต่อยู่นอกคาบ → 409 outside_class_hours', async () => {
+    const admin = await adminClient();
+    const klass = await admin.post('/api/admin/classes', { name: 'ห้องคาบเรียน', code: 'TEST-CLOCK' });
+    assert.equal(klass.status, 200, JSON.stringify(klass.data));
+    const subject = await admin.post('/api/admin/subjects', { classId: klass.data.id, name: 'ชีววิทยา' });
+    assert.equal(subject.status, 200, JSON.stringify(subject.data));
+    assert.equal((await admin.patch(`/api/admin/timetables/${klass.data.id}`, { timetable: TIMETABLE })).status, 200);
+
+    const student = await registerStudent('clockkid', 'TEST-CLOCK');
+
+    // จันทร์ 2027-01-04 เวลาไทย 22:00 (นอกคาบ 08:30–09:20)
+    clock = Date.UTC(2027, 0, 4, 15, 0);
+    const blocked = await student.post('/api/focus/auto');
+    assert.equal(blocked.status, 409, JSON.stringify(blocked.data));
+    assert.equal(blocked.data.error.code, 'outside_class_hours');
+    const studentId = app.db.prepare("SELECT id FROM users WHERE username = 'clockkid'").get().id;
+    assert.equal(
+      app.db.prepare("SELECT COUNT(*) AS n FROM focus_sessions WHERE user_id = ? AND state = 'running'").get(studentId).n,
+      0,
+      'ต้องไม่สร้างเซสชันทิ้งไว้',
+    );
+
+    const suggest = await student.get('/api/focus/suggest');
+    assert.equal(suggest.data.inClass, false);
+    assert.equal(suggest.data.canAutoStart, false);
+
+    // กดเริ่มเองยังได้ตามปกติ — กฎนี้คุมเฉพาะโหมดอัตโนมัติ
+    const manual = await student.post('/api/focus/start', { subjectId: subject.data.id });
+    assert.equal(manual.status, 200, JSON.stringify(manual.data));
+    await student.post('/api/focus/cancel', { sessionId: manual.data.session.id, reason: 'ทดสอบ' });
+  });
+
+  test('อยู่ในคาบเรียน → เริ่มอัตโนมัติได้', async () => {
+    // จันทร์ 2027-01-04 เวลาไทย 08:45 (อยู่ในคาบ 1)
+    clock = Date.UTC(2027, 0, 4, 1, 45);
+    const student = client();
+    await student.post('/api/auth/login', { username: 'clockkid', password: STRONG });
+    const suggest = await student.get('/api/focus/suggest');
+    assert.equal(suggest.data.inClass, true);
+    assert.equal(suggest.data.canAutoStart, true);
+
+    const started = await student.post('/api/focus/auto');
+    assert.equal(started.status, 200, JSON.stringify(started.data));
+    assert.equal(started.data.inClass, true);
+    await student.post('/api/focus/cancel', { sessionId: started.data.session.id, reason: 'ทดสอบ' });
+  });
+
+  test('ห้องที่ยังไม่มีตารางเรียนยังใช้โหมดอัตโนมัติได้', async () => {
+    const admin = await adminClient();
+    const klass = await admin.post('/api/admin/classes', { name: 'ห้องไร้ตาราง', code: 'TEST-NOTT' });
+    assert.equal(klass.status, 200, JSON.stringify(klass.data));
+    assert.equal((await admin.post('/api/admin/subjects', { classId: klass.data.id, name: 'ดนตรี' })).status, 200);
+    const student = await registerStudent('nottable', 'TEST-NOTT');
+
+    clock = Date.UTC(2027, 0, 4, 15, 0); // ดึกเหมือนกัน แต่ห้องนี้ไม่มีตาราง
+    const res = await student.post('/api/focus/auto');
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    assert.equal(res.data.inClass, false);
+    await student.post('/api/focus/cancel', { sessionId: res.data.session.id, reason: 'ทดสอบ' });
+  });
+});

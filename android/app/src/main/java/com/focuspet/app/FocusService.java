@@ -71,6 +71,8 @@ public class FocusService extends Service {
      */
     private static final long BLINK_GRACE_MS = 5000;
     private static final long WAKELOCK_TIMEOUT_MS = 30 * 60_000L;
+    /** เซิร์ฟเวอร์ปฏิเสธเพราะนอกคาบ/ครบโควตา → เว้นไว้เท่านี้ก่อนลองใหม่ */
+    private static final long QUIET_AFTER_REFUSAL_MS = 15 * 60_000L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService net = Executors.newSingleThreadExecutor();
@@ -98,6 +100,8 @@ public class FocusService extends Service {
     private boolean screenOff = false;    // สถานะจอจาก broadcast (เชื่อถือได้กว่า isInteractive)
     private String lastResult = "";       // ข้อความล่าสุดไว้โชว์ในแอป
     private long bottlesToday = 0;
+    /** นอกคาบเรียน: เซิร์ฟเวอร์ปฏิเสธแล้ว อย่าเพิ่งยิงซ้ำทุกครั้งที่ปิดจอ */
+    private long quietUntilElapsed = 0;
 
     @Override
     public void onCreate() {
@@ -235,6 +239,7 @@ public class FocusService extends Service {
 
     private void requestAutoStart() {
         if (busy || !sessionId.isEmpty()) return;
+        if (SystemClock.elapsedRealtime() < quietUntilElapsed) return;
         busy = true;
         final JSONObject body = new JSONObject();
         if (testSeconds > 0) {
@@ -255,14 +260,20 @@ public class FocusService extends Service {
                 }
                 JSONObject session = res.optJSONObject("session");
                 if (session == null) {
-                    // เช่น เก็บครบโควตาวันนี้แล้ว หรือยังไม่มีวิชาในห้อง
-                    String message = res.optJSONObject("error") != null
-                        ? res.optJSONObject("error").optString("message", "เริ่มอัตโนมัติไม่ได้")
-                        : "เริ่มอัตโนมัติไม่ได้";
+                    // เช่น นอกคาบเรียน เก็บครบโควตาวันนี้แล้ว หรือยังไม่มีวิชาในห้อง
+                    JSONObject err = res.optJSONObject("error");
+                    String code = err != null ? err.optString("code", "") : "";
+                    String message = err != null ? err.optString("message", "เริ่มอัตโนมัติไม่ได้") : "เริ่มอัตโนมัติไม่ได้";
+                    // นอกคาบ/ครบโควตา = สถานะที่จะคงอยู่อีกพักใหญ่ → พักการยิงซ้ำไว้ 15 นาที
+                    if ("outside_class_hours".equals(code) || "daily_cap_reached".equals(code)) {
+                        quietUntilElapsed = SystemClock.elapsedRealtime() + QUIET_AFTER_REFUSAL_MS;
+                    }
                     lastResult = message;
+                    save();
                     updateNotification();
                     return;
                 }
+                quietUntilElapsed = 0;
                 sessionId = session.optString("id", "");
                 subjectName = session.optString("subjectName", "");
                 requiredMs = (long) (session.optDouble("requiredSeconds", 600) * 1000);
