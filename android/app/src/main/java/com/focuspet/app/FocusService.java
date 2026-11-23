@@ -123,9 +123,19 @@ public class FocusService extends Service {
         if (intent != null) {
             String url = intent.getStringExtra("baseUrl");
             String tok = intent.getStringExtra("token");
+            boolean serverChanged = url != null && !url.isEmpty() && !url.equals(baseUrl);
+            boolean tokenChanged = tok != null && !tok.isEmpty() && !tok.equals(token);
             if (url != null && !url.isEmpty()) baseUrl = url;
             if (tok != null && !tok.isEmpty()) token = tok;
             if (intent.hasExtra("testSeconds")) testSeconds = intent.getIntExtra("testSeconds", 0);
+            if (serverChanged) {
+                // ย้ายเซิร์ฟเวอร์: รหัสเซสชันของเครื่องเดิมใช้กับเครื่องใหม่ไม่ได้
+                clearSession();
+            }
+            if (serverChanged || tokenChanged) {
+                lastResult = "";
+                save();
+            }
         }
 
         if (baseUrl.isEmpty() || token.isEmpty()) {

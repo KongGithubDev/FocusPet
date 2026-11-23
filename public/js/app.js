@@ -731,8 +731,10 @@ async function viewHome() {
   const mood = moodOf(pet);
   const autoArmed = Boolean(auto?.armed);
 
-  // เคยเปิดโหมดอัตโนมัติไว้แต่ service ไม่ได้ทำงานแล้ว (เช่นถูกระบบประหยัดแบตฆ่า) → สั่งเปิดใหม่ให้เงียบ ๆ
-  if (autoArmed && auto?.serviceRunning === false && endpoint.base && storedToken()) {
+  // เปิดหน้าแรกเมื่อไร ให้ส่งที่อยู่เซิร์ฟเวอร์ + โทเคนปัจจุบันให้ service อีกครั้งเสมอ
+  // ครอบคลุมทั้ง service ถูกระบบฆ่า, ย้ายเซิร์ฟเวอร์, เปลี่ยนรหัสผ่าน และล็อกอินบัญชีใหม่
+  // (arm ซ้ำปลอดภัย — service แค่รับค่าใหม่ ไม่รีเซ็ตรอบที่กำลังนับอยู่)
+  if (autoArmed && endpoint.base && storedToken()) {
     screenState.arm({ baseUrl: endpoint.base, token: storedToken(), testSeconds: testSeconds() });
   }
 

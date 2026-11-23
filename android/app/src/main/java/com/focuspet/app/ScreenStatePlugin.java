@@ -267,6 +267,7 @@ public class ScreenStatePlugin extends Plugin {
         }
         out.put("notificationsAllowed", notifications);
         out.put("testSeconds", p.getInt("testSeconds", 0));
+        out.put("baseUrl", p.getString("baseUrl", ""));
         out.put("serviceRunning", isServiceRunning());
         return out;
     }
