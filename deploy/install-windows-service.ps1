@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
   ติดตั้ง FocusPet เป็นงานอัตโนมัติบน Windows 11 (Scheduled Task) — รันเองทุกครั้งที่เปิดเครื่อง
@@ -24,10 +24,10 @@
 
 .EXAMPLE
   # เปิด PowerShell 7 แบบ "Run as administrator" แล้วรันที่โฟลเดอร์โปรเจกต์
-  pwsh -NoProfile -ExecutionPolicy Bypass -File .\deploy\install-windows-service.ps1
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\install-windows-service.ps1
 
 .EXAMPLE
-  pwsh -NoProfile -ExecutionPolicy Bypass -File .\deploy\install-windows-service.ps1 -Uninstall
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\install-windows-service.ps1 -Uninstall
 #>
 [CmdletBinding()]
 param(
@@ -120,12 +120,16 @@ if ($nodeVer -lt $minVer) {
 Write-Host ("  • Node {0}: ผ่าน (ต้องการ >= {1})" -f $nodeRaw, $minVer) -ForegroundColor Green
 
 # --- ตรวจว่ามี pwsh (PowerShell 7) ให้ Task Scheduler เรียก ---
+# PowerShell 7 ถ้ามี · ไม่มีก็ใช้ powershell.exe 5.1 ที่ติดมากับ Windows (Server 2016 ไม่มี pwsh)
 $pwshCmd = Get-Command pwsh -ErrorAction SilentlyContinue
 if (-not $pwshCmd) {
-  Write-Error '! ไม่พบ pwsh.exe — ติดตั้ง PowerShell 7 ด้วย `winget install Microsoft.PowerShell` ก่อน'
+  $pwshCmd = Get-Command powershell -ErrorAction SilentlyContinue
+}
+if (-not $pwshCmd) {
+  Write-Error '! ไม่พบทั้ง pwsh.exe และ powershell.exe'
   exit 1
 }
-Write-Host ("  • PowerShell 7: ผ่าน ({0})" -f $pwshCmd.Source) -ForegroundColor Green
+Write-Host ("  • PowerShell: ผ่าน ({0})" -f $pwshCmd.Source) -ForegroundColor Green
 
 # --- ตรวจว่ามี npm (ใช้ในงานสำรองข้อมูล) ---
 $npmCmd = Get-Command npm -ErrorAction SilentlyContinue
@@ -203,7 +207,7 @@ Write-Host ("  • สร้างงาน '{0}' แล้ว — รันต�
 Write-Head ("สร้างงาน '" + $TASK_BACKUP + "'")
 Remove-TaskIfExists -Name $TASK_BACKUP | Out-Null
 
-# เรียก npm run backup ผ่าน pwsh เพื่อให้ต่อท้าย log รายวันได้
+# เรียก npm run backup ผ่าน PowerShell เพื่อให้ต่อท้าย log รายวันได้
 # (*>&1 รวมทุก stream เข้า stdout แล้วเขียนลง logs\focuspet-backup-YYYYMMDD.log
 #  ชื่อไฟล์ขึ้นต้นด้วย focuspet- จึงถูกลบอัตโนมัติพร้อม log อื่นเมื่อเกิน 14 วัน)
 #

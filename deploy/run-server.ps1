@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
   ตัวครอบสำหรับรันเซิร์ฟเวอร์ FocusPet บน Windows (ไฟล์นี้คือตัวที่ Scheduled Task เรียก)
@@ -143,14 +143,23 @@ if ($Check) {
 
 # ---- 4) รันเซิร์ฟเวอร์ แล้วต่อท้าย log ---------------------------------------
 # 2>&1 รวม stderr เข้า stdout  →  ส่งผ่าน pipeline เติมเวลาหน้าบรรทัด  →  ต่อท้ายไฟล์
+#
+# สำคัญ: node เขียน "ExperimentalWarning: SQLite is an experimental feature" ลง stderr
+# ถ้าปล่อยให้ $ErrorActionPreference = 'Stop' เห็น stderr จาก native command
+# PowerShell จะโยน NativeCommandError แล้วเซิร์ฟเวอร์จะถูกฆ่าทิ้งทันทีที่สตาร์ต
+# จึงต้อง (ก) ปิด warning ตัวนี้ที่ตัว node เอง และ (ข) ไม่ให้ stderr เป็น error ในบล็อกนี้
+$previousErrorAction = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
 try {
-  & $nodeCmd.Source 'server/index.js' 2>&1 |
+  & $nodeCmd.Source '--disable-warning=ExperimentalWarning' 'server/index.js' 2>&1 |
     ForEach-Object { "[{0}] {1}" -f (Get-Stamp 'HH:mm:ss'), $_ } |
     Add-Content -LiteralPath $logFile -Encoding utf8
   $code = $LASTEXITCODE
 } catch {
   Add-Content -LiteralPath $logFile -Value ("[{0}] ! เซิร์ฟเวอร์หยุดเพราะข้อผิดพลาด: {1}" -f (Get-Stamp 'HH:mm:ss'), $_.Exception.Message) -Encoding utf8
   $code = 1
+} finally {
+  $ErrorActionPreference = $previousErrorAction
 }
 
 if ($null -eq $code) { $code = 0 }

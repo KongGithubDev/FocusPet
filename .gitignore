@@ -2,8 +2,8 @@
 node_modules/
 
 # ---- ข้อมูลจริง / ความลับ (ห้ามเข้า git เด็ดขาด) ----
-data/
-backups/
+/data/
+/backups/
 *.db
 *.db-wal
 *.db-shm
