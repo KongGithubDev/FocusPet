@@ -1,0 +1,138 @@
+# ===========================================================================
+#  FocusPet — Caddy reverse proxy (HTTPS อัตโนมัติ)
+# ===========================================================================
+#
+#  Caddy ขอใบรับรอง Let's Encrypt และต่ออายุให้เองทั้งหมด ไม่ต้องตั้ง cron เพิ่ม
+#
+#  เงื่อนไขก่อนใช้งาน:
+#    1) โดเมน (เช่น focuspet.example.com) ชี้ A record มาที่ไอพีสาธารณะของโรงเรียน
+#    2) พอร์ต 80 และ 443 เข้าถึงเครื่องนี้ได้จากอินเทอร์เน็ต (ต้อง forward ที่เราเตอร์)
+#    3) ถ้าโรงเรียนไม่มีไอพีสาธารณะ → ใช้ deploy/cloudflared-config.yml แทนไฟล์นี้
+#
+#  ติดตั้งบน Ubuntu/Debian:
+#    sudo apt install -y debian-keyring debian-archive-keyring apt-transport-https curl
+#    curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/gpg.key \
+#      | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+#    curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt \
+#      | sudo tee /etc/apt/sources.list.d/caddy-stable.list
+#    sudo apt update && sudo apt install caddy
+#
+#    sudo cp /opt/focuspet/deploy/Caddyfile /etc/caddy/Caddyfile
+#    sudo nano /etc/caddy/Caddyfile          # แก้ focuspet.example.com เป็นโดเมนจริง
+#    sudo caddy validate --config /etc/caddy/Caddyfile
+#    sudo systemctl reload caddy
+#
+#  ติดตั้งบน Windows:
+#    winget install CaddyServer.Caddy
+#    caddy run --config .\deploy\Caddyfile          (ทดสอบ)
+#    caddy start --config .\deploy\Caddyfile        (รันค้างไว้)
+#
+# ---------------------------------------------------------------------------
+#  !! สำคัญ: เรื่อง TRUST_PROXY และธง Secure ของคุกกี้ !!
+# ---------------------------------------------------------------------------
+#  เซิร์ฟเวอร์ตัดสินว่าคำขอมาแบบ HTTPS หรือไม่ จากส่วนหัว X-Forwarded-Proto
+#  และใช้ค่านั้นตัดสินว่าจะติดธง Secure ให้คุกกี้เซสชันหรือไม่
+#
+#  ตั้ง TRUST_PROXY=1 "หลัง" ติดตั้ง proxy ตัวนี้เสร็จแล้วเท่านั้น
+#  เพราะเมื่อ TRUST_PROXY=1 เซิร์ฟเวอร์จะเชื่อส่วนหัว X-Forwarded-For
+#  ถ้ายังไม่มี proxy อยู่ข้างหน้า ใครก็ปลอมไอพีตัวเองได้ → ระบบจำกัดอัตรา
+#  (rate limit) ต่อไอพีจะถูกหลอกง่าย ๆ
+#
+#  ลำดับที่ถูกต้อง:
+#    1) ติดตั้ง Caddy ให้เรียก https://โดเมน ได้สำเร็จก่อน
+#    2) เปลี่ยน HOST=127.0.0.1 ใน focuspet.service (ไม่ให้ต่อตรงข้าม proxy ได้)
+#    3) ตั้ง TRUST_PROXY=1 และ ALLOWED_ORIGINS=https://โดเมนจริง
+#    4) sudo systemctl restart focuspet
+#    5) ตรวจว่าคุกกี้ได้ธง Secure:  curl -i https://โดเมน/api/auth/login ...
+#       (ดูขั้นตอนเต็มใน deploy/README.md ข้อ ง)
+# ===========================================================================
+
+# ---- ค่าตั้งระดับระบบ ----
+{
+	# อีเมลสำหรับแจ้งเตือนใบรับรองใกล้หมดอายุ — เปลี่ยนเป็นอีเมลครูผู้ดูแล
+	email admin@example.com
+
+	# ถ้าทดสอบบ่อย ให้เปิดบรรทัดนี้ชั่วคราวเพื่อใช้เซิร์ฟเวอร์ทดสอบของ Let's Encrypt
+	# (กันโดนจำกัดจำนวนครั้งการขอใบรับรอง — ใบจะไม่ถูกเบราว์เซอร์ยอมรับ)
+	# acme_ca https://acme-staging-v02.api.letsencrypt.org/directory
+}
+
+# ===========================================================================
+#  แบบที่ 1 (ใช้จริง): โดเมนสาธารณะ + HTTPS อัตโนมัติ
+# ===========================================================================
+focuspet.example.com {
+	# ส่งต่อทุกคำขอไปที่เซิร์ฟเวอร์ Node บนเครื่องเดียวกัน
+	reverse_proxy 127.0.0.1:3000 {
+		# Caddy ใส่ X-Forwarded-For / X-Forwarded-Proto ให้อยู่แล้วโดยปริยาย
+		# เซิร์ฟเวอร์อ่าน X-Forwarded-Proto เพื่อติดธง Secure ให้คุกกี้ (ต้องตั้ง TRUST_PROXY=1 ด้วย)
+		health_uri /healthz
+		health_interval 30s
+		health_timeout 5s
+	}
+
+	# บีบอัดผลลัพธ์ ช่วยให้โหลดเร็วบนเน็ตโรงเรียน
+	encode zstd gzip
+
+	# ส่วนหัวความปลอดภัย
+	header {
+		# บังคับ HTTPS 1 ปี (ใส่หลังจากมั่นใจว่า HTTPS ใช้ได้แน่แล้ว)
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		# ไม่บอกชาวโลกว่าใช้เซิร์ฟเวอร์อะไร
+		-Server
+	}
+
+	# log เข้าไฟล์ หมุนเวียนอัตโนมัติ
+	log {
+		output file /var/log/caddy/focuspet.log {
+			roll_size 10MiB
+			roll_keep 5
+			roll_keep_for 336h
+		}
+		format console
+		# เอา log ของ /healthz ออก ไม่งั้นไฟล์โตเพราะ health check ทุก 30 วินาที
+		level WARN
+	}
+}
+
+# ===========================================================================
+#  แบบที่ 2 (ทางเลือก): ใช้เฉพาะในวง LAN ของโรงเรียน ไม่ต้องมีโดเมนสาธารณะ
+# ---------------------------------------------------------------------------
+#  เหมาะกับกรณีไม่มีไอพีสาธารณะและไม่อยากใช้ Cloudflare Tunnel
+#  Caddy จะออกใบรับรองด้วย CA ภายในของตัวเอง (tls internal)
+#
+#  ข้อแลกเปลี่ยน: เครื่องนักเรียนจะขึ้นเตือน "ใบรับรองไม่น่าเชื่อถือ" จนกว่าจะ
+#  ติดตั้งใบรับรองรากของ Caddy ลงเครื่องนั้น (ดูคำสั่งใต้บล็อก)
+#  แอป Android ที่ใช้ WebView จะไม่ยอมรับใบรับรองแบบนี้เลยถ้าไม่ติดตั้งราก
+#  → ถ้าใช้แอป Android เป็นหลัก แนะนำแบบที่ 1 หรือ Cloudflare Tunnel
+#
+#  ต้องให้ชื่อนี้ชี้มาที่เครื่องเซิร์ฟเวอร์ ด้วยวิธีใดวิธีหนึ่ง:
+#    - ตั้ง A record ใน DNS ภายในของโรงเรียน
+#    - หรือเพิ่มบรรทัดใน hosts ของเครื่องนักเรียน:  192.168.1.50  focuspet.school.local
+#
+#  ดึงใบรับรองรากไปติดตั้งที่เครื่องนักเรียน:
+#    sudo cp /var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt ~/focuspet-root.crt
+# ===========================================================================
+# focuspet.school.local {
+# 	tls internal
+# 	reverse_proxy 127.0.0.1:3000
+# 	encode zstd gzip
+# 	header {
+# 		X-Content-Type-Options "nosniff"
+# 		X-Frame-Options "DENY"
+# 		-Server
+# 	}
+# }
+
+# ===========================================================================
+#  แบบที่ 3 (ทางเลือก): HTTP ล้วนในวง LAN — ไม่แนะนำ ใช้เฉพาะตอนทดสอบ
+# ---------------------------------------------------------------------------
+#  ถ้าใช้แบบนี้ คุกกี้จะ "ไม่" ได้ธง Secure และรหัสผ่านนักเรียนวิ่งแบบไม่เข้ารหัส
+#  ในวง Wi-Fi โรงเรียน → อย่าใช้ตอนเปิดใช้งานจริง
+#  และต้อง "ไม่" ตั้ง TRUST_PROXY=1 เพราะยังไม่มีการเข้ารหัสจริง
+# ===========================================================================
+# http://192.168.1.50 {
+# 	reverse_proxy 127.0.0.1:3000
+# }

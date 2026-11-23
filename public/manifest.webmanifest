@@ -1,0 +1,14 @@
+{
+  "name": "FocusPet — เก็บขวด XP",
+  "short_name": "FocusPet",
+  "description": "วางโทรศัพท์ให้นอนหลับ 10 นาที เก็บขวด XP ไปเลี้ยงสัตว์และแลกคะแนนกับครู",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#FFF7F0",
+  "theme_color": "#FFF7F0",
+  "lang": "th",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

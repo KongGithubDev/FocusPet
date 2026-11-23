@@ -1,0 +1,129 @@
+# ===========================================================================
+#  FocusPet — systemd unit (เครื่องเซิร์ฟเวอร์ Linux ในโรงเรียน)
+# ===========================================================================
+#
+#  วิธีติดตั้ง (รันเป็น root หรือใส่ sudo ทุกบรรทัด):
+#
+#    # 1) สร้างผู้ใช้เฉพาะงาน ไม่มี shell ไม่มี home ให้ล็อกอิน
+#    sudo useradd --system --no-create-home --shell /usr/sbin/nologin focuspet
+#
+#    # 2) วางโค้ดไว้ที่ /opt/focuspet แล้วติดตั้ง dependency (โปรเจกต์นี้ไม่มี dep ฝั่งเซิร์ฟเวอร์)
+#    sudo mkdir -p /opt/focuspet
+#    sudo rsync -a --exclude node_modules --exclude data --exclude backups ./ /opt/focuspet/
+#    cd /opt/focuspet && sudo npm ci --omit=dev
+#
+#    # 3) สร้างโฟลเดอร์ข้อมูล + โฟลเดอร์สำรอง และมอบสิทธิ์ให้ผู้ใช้ focuspet
+#    sudo mkdir -p /opt/focuspet/data /opt/focuspet/backups
+#    sudo chown -R focuspet:focuspet /opt/focuspet/data /opt/focuspet/backups
+#
+#    # 4) เตรียมฐานข้อมูล (สร้างตาราง + บัญชีผู้ดูแลเริ่มต้น)
+#    sudo -u focuspet env DB_PATH=/opt/focuspet/data/app.db node /opt/focuspet/scripts/seed.js
+#
+#    # 5) ติดตั้ง unit แล้วเปิดใช้งาน
+#    sudo cp /opt/focuspet/deploy/focuspet.service /etc/systemd/system/
+#    sudo systemctl daemon-reload
+#    sudo systemctl enable --now focuspet
+#
+#    # 6) ตรวจผล
+#    systemctl status focuspet
+#    curl -s http://127.0.0.1:3000/healthz      # ต้องได้ {"ok":true}
+#    journalctl -u focuspet -f                  # ดู log สด (Ctrl+C เพื่อออก)
+#
+#  อัปเดตโค้ดครั้งถัดไป: rsync ทับ แล้ว `sudo systemctl restart focuspet`
+# ===========================================================================
+
+[Unit]
+# คำอธิบายที่จะโผล่ใน systemctl status
+Description=FocusPet — เซิร์ฟเวอร์เกมเลี้ยงสัตว์จากการโฟกัสระหว่างเรียน
+Documentation=file:///opt/focuspet/deploy/README.md
+# รอให้เครือข่ายพร้อมก่อน เพราะเซิร์ฟเวอร์ต้อง bind พอร์ตบนทุก interface
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+
+# ---- ผู้ใช้และที่อยู่โค้ด -------------------------------------------------
+# รันด้วยผู้ใช้ธรรมดาเฉพาะงาน ไม่ใช่ root เพื่อจำกัดความเสียหายถ้าถูกเจาะ
+User=focuspet
+Group=focuspet
+WorkingDirectory=/opt/focuspet
+
+# ---- ค่าตั้งต้นของระบบ (env) ---------------------------------------------
+# PORT/HOST            พอร์ตและ interface ที่เซิร์ฟเวอร์ฟัง
+#                      ถ้าใช้ Caddy/nginx เป็น reverse proxy ให้เปลี่ยน HOST เป็น 127.0.0.1
+#                      เพื่อไม่ให้เครื่องอื่นต่อตรงข้าม proxy ได้
+# DB_PATH              ไฟล์ฐานข้อมูล SQLite (ต้องอยู่ใน ReadWritePaths ข้างล่าง)
+# TZ_OFFSET_MINUTES    เขตเวลาสำหรับตัดวัน/สรุปรายวัน — 420 = UTC+7 (ไทย)
+# LOG_REQUESTS=0       ปิด log ทุกคำขอ ไม่ให้ journald โตเร็วเกินไป
+Environment=NODE_ENV=production
+Environment=PORT=3000
+Environment=HOST=0.0.0.0
+Environment=DB_PATH=/opt/focuspet/data/app.db
+Environment=BACKUP_DIR=/opt/focuspet/backups
+Environment=BACKUP_KEEP_DAYS=14
+Environment=TZ_OFFSET_MINUTES=420
+Environment=LOG_REQUESTS=0
+# ตั้ง TRUST_PROXY=1 ได้ "หลัง" ติดตั้ง reverse proxy แล้วเท่านั้น (ดู deploy/README.md ข้อ ง)
+Environment=TRUST_PROXY=0
+# โดเมน/ออริจินเพิ่มเติมที่อนุญาตให้เรียก API ข้ามโดเมน (แอป Android ใช้ https://localhost อยู่แล้ว)
+# Environment=ALLOWED_ORIGINS=https://focuspet.example.com
+
+# ---- คำสั่งรัน -----------------------------------------------------------
+# ใช้ path เต็มของ node เพราะ systemd ไม่อ่าน PATH จาก shell ของผู้ใช้
+# ตรวจ path จริงด้วย `which node` (บางเครื่องอยู่ที่ /usr/local/bin/node)
+ExecStart=/usr/bin/node server/index.js
+
+# ---- การรีสตาร์ตอัตโนมัติ ------------------------------------------------
+# ล้มเพราะอะไรก็ขึ้นใหม่เสมอ รอ 3 วินาที (ครูไม่ต้องมานั่งกดเอง)
+Restart=always
+RestartSec=3
+# ถ้าล้มซ้ำ 5 ครั้งใน 60 วินาที systemd จะหยุดลองใหม่ (กันวนลูปไม่จบ)
+StartLimitBurst=5
+StartLimitIntervalSec=60
+# server/index.js ดักสัญญาณ SIGTERM เพื่อปิดฐานข้อมูลให้เรียบร้อยอยู่แล้ว
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+# ---- log ลง journald -----------------------------------------------------
+# ดูด้วย `journalctl -u focuspet` / `journalctl -u focuspet --since today`
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=focuspet
+
+# ---- การปิดกั้นความเสี่ยง (hardening) ------------------------------------
+# ห้ามยกสิทธิ์ตัวเองขึ้นเป็น root ผ่าน setuid
+NoNewPrivileges=true
+# /tmp แยกของตัวเอง มองไม่เห็น /tmp ของผู้ใช้อื่น
+PrivateTmp=true
+# /usr /boot /etc เป็นอ่านอย่างเดียวทั้งระบบ
+ProtectSystem=strict
+# ซ่อน /home /root /run/user ของผู้ใช้อื่น
+ProtectHome=true
+# เขียนได้เฉพาะสองโฟลเดอร์นี้ (ฐานข้อมูล + ไฟล์สำรอง) — สำคัญเพราะ ProtectSystem=strict
+# ทำให้ทุกที่อื่นอ่านอย่างเดียว ถ้าย้าย DB_PATH/BACKUP_DIR ต้องแก้บรรทัดนี้ด้วย
+ReadWritePaths=/opt/focuspet/data /opt/focuspet/backups
+# ป้องกันการแก้ไข kernel / cgroup / อุปกรณ์
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+PrivateDevices=true
+# อนุญาตเฉพาะ IPv4/IPv6/unix socket (ไม่ต้องใช้ socket แปลก ๆ)
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=false
+# จำกัดชุด syscall ไว้เท่าที่ service ปกติใช้
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# กันไฟล์ที่สร้างใหม่ให้ผู้ใช้อื่นอ่านไม่ได้ (ไฟล์ฐานข้อมูลมีข้อมูลนักเรียน)
+UMask=0077
+
+[Install]
+# เปิดใช้งานตอนบูตเข้าโหมดปกติ (multi-user)
+WantedBy=multi-user.target

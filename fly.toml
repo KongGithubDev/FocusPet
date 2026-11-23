@@ -1,0 +1,122 @@
+# ===========================================================================
+#  FocusPet — Fly.io (https://fly.io)
+# ===========================================================================
+#
+#  เหมาะกับโรงเรียนที่ไม่มีไอพีสาธารณะและไม่อยากดูแลเครื่องเอง
+#  Fly ให้ HTTPS + โดเมน *.fly.dev และมี "volume" เป็นดิสก์ถาวรจริงสำหรับไฟล์ SQLite
+#
+#  วิธี deploy ครั้งแรก:
+#    1) ติดตั้ง flyctl แล้วล็อกอิน
+#         # Windows:  winget install Fly.Flyctl
+#         # Linux:    curl -L https://fly.io/install.sh | sh
+#         fly auth login
+#
+#    2) สร้างแอป (ชื่อต้องไม่ซ้ำกับใครในโลก — เปลี่ยน app ข้างล่างให้ตรงกัน)
+#         fly apps create focuspet-school
+#
+#    3) สร้าง volume ขนาด 1 GB ในภูมิภาคเดียวกับแอป (สิงคโปร์ใกล้ไทยที่สุด)
+#         fly volumes create focuspet_data --region sin --size 1
+#
+#    4) deploy
+#         fly deploy
+#
+#    5) เตรียมฐานข้อมูลครั้งแรก (สร้างตาราง + บัญชีผู้ดูแล)
+#         fly ssh console -C "node /app/scripts/seed.js"
+#
+#    6) ตั้งโดเมนที่อนุญาตให้เรียก API ข้ามโดเมน
+#         fly secrets set ALLOWED_ORIGINS=https://focuspet-school.fly.dev
+#
+#    7) ตรวจผล
+#         curl -s https://focuspet-school.fly.dev/healthz     # ต้องได้ {"ok":true}
+#         fly status
+#         fly logs
+#
+#  สำรองข้อมูล (ทำสม่ำเสมอ อย่าพึ่ง volume อย่างเดียว):
+#    fly ssh console -C "node /app/scripts/backup.js"
+#    fly ssh sftp get /data/backups/app-YYYYMMDD-HHmm.db      # ดึงออกมาเก็บที่อื่น
+#    (ตั้งเวลาอัตโนมัติได้ด้วย fly machine run ... --schedule daily ดู deploy/README.md ข้อ จ)
+# ===========================================================================
+
+# ชื่อแอป — ***ต้องเปลี่ยนเป็นชื่อของโรงเรียนเอง*** (ต้องไม่ซ้ำกับใคร)
+app = "focuspet-school"
+
+# ภูมิภาคหลัก: sin = สิงคโปร์ (ใกล้ไทยที่สุด หน่วงต่ำสุด)
+primary_region = "sin"
+
+[build]
+  # ใช้ Dockerfile ที่อยู่รากโปรเจกต์ (ปักหมุด node:22.11-alpine ไว้แล้ว)
+  dockerfile = "Dockerfile"
+
+[env]
+  # ต้องตรงกับ internal_port ข้างล่าง
+  PORT = "3000"
+  HOST = "0.0.0.0"
+
+  # ไฟล์ฐานข้อมูลและไฟล์สำรองต้องอยู่บน volume ที่ mount ไว้ที่ /data
+  # ถ้าเก็บไว้ที่อื่น ข้อมูลจะหายทุกครั้งที่ deploy ใหม่
+  DB_PATH = "/data/app.db"
+  BACKUP_DIR = "/data/backups"
+  BACKUP_KEEP_DAYS = "14"
+
+  # 420 = UTC+7 (เวลาไทย) ใช้ตัดวันและสรุปรายวัน
+  # เครื่องของ Fly เป็น UTC ถ้าไม่ตั้งค่านี้ วันจะตัดตอน 07:00 ของไทย
+  TZ_OFFSET_MINUTES = "420"
+  TZ = "Asia/Bangkok"
+
+  # Fly มี proxy อยู่หน้าแอปเสมอ จึงเชื่อ X-Forwarded-Proto/For ได้
+  # (ใช้ติดธง Secure ให้คุกกี้ และจำกัดอัตราตามไอพีจริงของผู้ใช้)
+  TRUST_PROXY = "1"
+
+  # ปิด log ทุกคำขอ ไม่ให้ log โตเร็วเกินไป
+  LOG_REQUESTS = "0"
+
+  # หมายเหตุ: ALLOWED_ORIGINS ไม่ต้องใส่ที่นี่ ให้ตั้งด้วย
+  #   fly secrets set ALLOWED_ORIGINS=https://<ชื่อแอป>.fly.dev
+  # เพื่อแก้ได้ภายหลังโดยไม่ต้องแก้ไฟล์แล้ว deploy ใหม่
+
+# ---- ดิสก์ถาวร: หัวใจของการ deploy ตัวนี้ --------------------------------
+[mounts]
+  # ชื่อนี้ต้องตรงกับที่สร้างด้วย `fly volumes create focuspet_data`
+  source = "focuspet_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 3000
+
+  # บังคับเปลี่ยน http:// เป็น https:// ให้ทุกคำขอ
+  # จำเป็นต่อการให้คุกกี้เซสชันได้ธง Secure
+  force_https = true
+
+  # ***สำคัญ: ห้ามเปิด auto_stop***
+  # ถ้าให้เครื่องหลับเมื่อไม่มีคนใช้:
+  #   - ตัวเก็บกวาดเซสชันที่หมดอายุ (sweeper ใน server/app.js) จะไม่ทำงาน
+  #   - งานสำรองข้อมูลตามเวลาจะไม่ถูกเรียก
+  #   - คำขอแรกของเช้าจะช้ามาก (ต้องรอเครื่องตื่น)
+  auto_stop_machines = false
+  auto_start_machines = true
+  min_machines_running = 1
+
+  # ฐานข้อมูลเป็นไฟล์ SQLite ไฟล์เดียวบน volume เดียว
+  # → ขยายเป็นหลายเครื่องพร้อมกัน "ไม่ได้" ต้องมีเครื่องเดียวเท่านั้น
+  processes = ["app"]
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 200
+    hard_limit = 250
+
+  # ---- ตรวจสุขภาพ: Fly เรียก /healthz เพื่อดูว่าแอปยังตอบอยู่ ----
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "15s"
+    method = "GET"
+    path = "/healthz"
+
+[[vm]]
+  # ขนาดเล็กสุดก็พอ: โปรเจกต์นี้กินทรัพยากรน้อยมาก (ไม่มี dependency ฝั่งเซิร์ฟเวอร์)
+  # ถ้าใช้พร้อมกันเกิน 300 คน ค่อยขยับเป็น shared-cpu-2x / 512mb
+  size = "shared-cpu-1x"
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1

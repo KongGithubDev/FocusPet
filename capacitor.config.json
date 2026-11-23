@@ -1,0 +1,13 @@
+{
+  "appId": "com.focuspet.app",
+  "appName": "FocusPet",
+  "webDir": "public",
+  "android": {
+    "allowMixedContent": true,
+    "webContentsDebuggingEnabled": false
+  },
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  }
+}

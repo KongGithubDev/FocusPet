@@ -1,0 +1,97 @@
+# ===========================================================================
+#  FocusPet — Render Blueprint (https://render.com)
+# ===========================================================================
+#
+#  ใช้เมื่อไม่มีเครื่องเซิร์ฟเวอร์ในโรงเรียน หรือไม่อยากดูแลเครื่องเอง
+#  Render ให้ HTTPS + โดเมน *.onrender.com มาเลย ไม่ต้องตั้ง reverse proxy
+#
+#  !! ต้องใช้แผนแบบเสียเงิน (Starter ขึ้นไป) เพราะต้องมี "ดิสก์ถาวร" (persistent disk)
+#     แผนฟรีไม่มีดิสก์ถาวร ไฟล์ SQLite จะหายทุกครั้งที่ deploy หรือเครื่องรีสตาร์ต
+#     และแผนฟรียังหลับเมื่อไม่มีคนใช้ → งานสำรองข้อมูลกับตัวเก็บกวาดเซสชันจะไม่ทำงาน
+#
+#  วิธี deploy:
+#    1) push โค้ดขึ้น GitHub
+#    2) ที่ Render → New → Blueprint → เลือก repo นี้ (Render อ่านไฟล์นี้เอง)
+#    3) กด Apply แล้วรอ build เสร็จ
+#    4) เตรียมฐานข้อมูลครั้งแรก: เปิด Shell ของ service ใน Render แล้วรัน
+#         node scripts/seed.js
+#       (ต้องรันหลังดิสก์ถูก mount แล้ว ไม่งั้นไฟล์จะไปอยู่ผิดที่)
+#    5) ตรวจ: curl -s https://<ชื่อ>.onrender.com/healthz   → {"ok":true}
+#    6) ตั้ง ALLOWED_ORIGINS ให้ตรงกับโดเมนจริง (ดูหมายเหตุใต้ตัวแปร)
+#    7) ไปแก้ "ที่อยู่เซิร์ฟเวอร์" ในแอป Android ให้เป็น https://<ชื่อ>.onrender.com
+#
+#  สำรองข้อมูลบน Render:
+#    ไฟล์ render.yaml ไม่รองรับ cron ที่แชร์ดิสก์กับ web service ได้
+#    → ใช้วิธีใดวิธีหนึ่ง:
+#      (ก) เปิด Shell แล้วรัน `npm run backup` เป็นระยะ (เดือนละครั้งเป็นอย่างน้อย)
+#      (ข) ดาวน์โหลดไฟล์สำรองจาก /var/data/backups ออกมาเก็บไว้ที่อื่นด้วย
+#      (ค) เปิด Render Disk Snapshot (มีในแผนเสียเงิน)
+#    อย่าพึ่งดิสก์ของผู้ให้บริการอย่างเดียว — ต้องมีสำเนาอยู่นอกระบบด้วยเสมอ
+# ===========================================================================
+
+services:
+  - type: web
+    name: focuspet
+    runtime: node
+    # เลือกศูนย์ข้อมูลใกล้ไทยที่สุด (สิงคโปร์) เพื่อให้ตอบสนองเร็ว
+    region: singapore
+    plan: starter
+    branch: main
+
+    # โปรเจกต์นี้ไม่มี dependency ฝั่งเซิร์ฟเวอร์เลย (ใช้ node:http + node:sqlite)
+    # --omit=dev ข้าม @capacitor/cli ที่ใช้เฉพาะตอน build แอป Android
+    buildCommand: npm ci --omit=dev
+    startCommand: node server/index.js
+
+    # Render เรียกเส้นทางนี้เพื่อตรวจว่า deploy สำเร็จ และเฝ้าดูว่าแอปยังไม่ตาย
+    healthCheckPath: /healthz
+
+    # ---- ดิสก์ถาวร: หัวใจของการ deploy ตัวนี้ ----------------------------
+    # ไฟล์นอก /var/data จะหายทุกครั้งที่ deploy ใหม่ ฐานข้อมูลจึงต้องอยู่ในนี้
+    disk:
+      name: focuspet-data
+      mountPath: /var/data
+      # 1 GB เหลือเฟือ: ฐานข้อมูลนักเรียนหลักพันคนยังไม่ถึง 50 MB
+      # รวมไฟล์สำรองย้อนหลัง 14 วันแล้วก็ยังไม่เต็ม
+      sizeGB: 1
+
+    envVars:
+      # --- ที่เก็บข้อมูล: ต้องชี้เข้าดิสก์ถาวรที่ mount ไว้ข้างบน ---
+      - key: DB_PATH
+        value: /var/data/app.db
+      - key: BACKUP_DIR
+        value: /var/data/backups
+      - key: BACKUP_KEEP_DAYS
+        value: "14"
+
+      # --- Render วาง load balancer ไว้หน้าแอปอยู่แล้ว (เป็น reverse proxy) ---
+      # จึงตั้ง TRUST_PROXY=1 ได้เลย เพื่อให้เซิร์ฟเวอร์อ่าน X-Forwarded-Proto
+      # (ใช้ติดธง Secure ให้คุกกี้) และ X-Forwarded-For (ใช้จำกัดอัตราต่อไอพี)
+      - key: TRUST_PROXY
+        value: "1"
+
+      # --- ปิด log ทุกคำขอ ไม่ให้โควตา log ของ Render หมดเร็ว ---
+      - key: LOG_REQUESTS
+        value: "0"
+
+      # --- 420 = UTC+7 (เวลาไทย) ใช้ตัดวันและสรุปรายวัน ---
+      # เครื่องของ Render เป็น UTC ถ้าไม่ตั้งค่านี้ วันจะตัดตอน 07:00 ของไทย
+      - key: TZ_OFFSET_MINUTES
+        value: "420"
+      - key: TZ
+        value: Asia/Bangkok
+
+      - key: NODE_ENV
+        value: production
+
+      # --- ออริจินที่อนุญาตให้เรียก API ข้ามโดเมน ---
+      # ***ต้องแก้ค่านี้เอง*** หลัง deploy ครั้งแรก (ตอนนั้นจะรู้ชื่อโดเมนจริงแล้ว)
+      # ใส่โดเมนของ service นี้ คั่นหลายค่าด้วยเครื่องหมายจุลภาค เช่น
+      #   https://focuspet.onrender.com,https://focuspet.example.com
+      # แอป Android (Capacitor) ใช้ origin https://localhost ซึ่งเซิร์ฟเวอร์
+      # อนุญาตให้อยู่แล้วโดยปริยาย ไม่ต้องใส่ซ้ำ
+      - key: ALLOWED_ORIGINS
+        value: "" # TODO: ใส่โดเมนจริง เช่น https://focuspet.onrender.com
+
+      # --- Render ส่ง PORT มาให้เอง ไม่ต้องตั้ง ---
+      # ไม่ต้องตั้ง HOST เพราะค่าตั้งต้น 0.0.0.0 ถูกต้องแล้วสำหรับคอนเทนเนอร์

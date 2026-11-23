@@ -1,0 +1,348 @@
+import { randomUUID } from 'node:crypto';
+import { bad, conflict, notFound, forbidden, int, str, oneOf, tooMany } from '../lib.js';
+import { RULES, loadPet, walletRows, streakFor, sessionsToday } from '../game.js';
+import { dayKey } from '../db.js';
+
+function loadOwnedSession(ctx, sessionId) {
+  const id = str(sessionId, { field: 'รหัสเซสชัน', min: 8, max: 64 });
+  const row = ctx.db.prepare('SELECT * FROM focus_sessions WHERE id = ?').get(id);
+  if (!row) throw notFound('ไม่พบเซสชันนี้');
+  if (row.user_id !== ctx.requireStudent().id) throw forbidden('เซสชันนี้ไม่ใช่ของคุณ');
+  return row;
+}
+
+function sessionView(row) {
+  return {
+    id: row.id,
+    subjectId: row.subject_id,
+    state: row.state,
+    startedAt: row.started_at,
+    lastBeatAt: row.last_beat_at,
+    hiddenAt: row.hidden_at,
+    wakeAt: row.wake_at,
+    requiredSeconds: row.required_seconds,
+    gapSeconds: row.gap_seconds,
+    endedAt: row.ended_at,
+    flags: row.flags ? JSON.parse(row.flags) : [],
+    failReason: row.fail_reason,
+    nativeMs: row.native_ms ?? null,
+    platform: row.platform ?? null,
+  };
+}
+
+export default [
+  [
+    'POST',
+    '/api/focus/start',
+    async (ctx) => {
+      const { db, now } = ctx;
+      const user = ctx.requireStudent();
+      ctx.limiter.check(`focus:start:${user.id}`, 30, 3600_000);
+
+      if (!user.classId) throw bad('บัญชีนี้ยังไม่ถูกจัดเข้าห้องเรียน', 'no_class');
+      const subjectId = int(ctx.body.subjectId, { field: 'วิชา', min: 1 });
+      const subject = db
+        .prepare('SELECT * FROM subjects WHERE id = ? AND class_id = ? AND active = 1')
+        .get(subjectId, user.classId);
+      if (!subject) throw notFound('ไม่พบวิชานี้ในห้องเรียนของคุณ');
+
+      const doneToday = db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM focus_sessions
+            WHERE user_id = ? AND subject_id = ? AND state = 'completed'
+              AND ended_at >= ?`,
+        )
+        .get(user.id, subject.id, ctx.startOfToday);
+      if (doneToday.n >= subject.daily_cap) {
+        throw tooMany(`วันนี้เก็บขวดของวิชา${subject.name}ครบ ${subject.daily_cap} ขวดแล้ว พรุ่งนี้มาต่อนะ`, 600);
+      }
+
+      const existing = db
+        .prepare(`SELECT * FROM focus_sessions WHERE user_id = ? AND state = 'running'`)
+        .get(user.id);
+      if (existing) {
+        db.prepare(
+          `UPDATE focus_sessions SET state = 'cancelled', ended_at = ?, fail_reason = 'restarted' WHERE id = ?`,
+        ).run(now, existing.id);
+      }
+
+      const id = randomUUID();
+      const required = subject.focus_seconds;
+      db.prepare(
+        `INSERT INTO focus_sessions (id, user_id, subject_id, state, started_at, last_beat_at, required_seconds, ip, ua)
+         VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?)`,
+      ).run(id, user.id, subject.id, now, now, required, ctx.ip, (ctx.req.headers['user-agent'] ?? '').slice(0, 200));
+
+      return {
+        session: {
+          id,
+          subjectId: subject.id,
+          subjectName: subject.name,
+          requiredSeconds: required,
+          startedAt: now,
+        },
+        bottlesTodayForSubject: doneToday.n,
+        dailyCap: subject.daily_cap,
+      };
+    },
+  ],
+
+  [
+    'POST',
+    '/api/focus/beat',
+    async (ctx) => {
+      const { db, now } = ctx;
+      const row = loadOwnedSession(ctx, ctx.body.sessionId);
+      if (row.state !== 'running') return { ok: false, state: row.state, session: sessionView(row) };
+
+      const phase = oneOf(ctx.body.phase ?? 'visible', ['visible', 'hidden'], 'สถานะหน้าจอ');
+      if (phase === 'visible') {
+        // หน้าจอยังตื่นอยู่ → เลื่อนเวลา "เริ่มหลับ" ไปเรื่อย ๆ (ห้ามนับเวลาที่หน้าจอเปิด)
+        db.prepare('UPDATE focus_sessions SET last_beat_at = ?, beat_count = beat_count + 1 WHERE id = ?').run(now, row.id);
+      } else if (!row.hidden_at) {
+        db.prepare('UPDATE focus_sessions SET hidden_at = ? WHERE id = ?').run(now, row.id);
+      }
+
+      const fresh = db.prepare('SELECT * FROM focus_sessions WHERE id = ?').get(row.id);
+      return {
+        ok: true,
+        session: sessionView(fresh),
+        gapMs: now - fresh.last_beat_at,
+        requiredMs: fresh.required_seconds * 1000,
+      };
+    },
+  ],
+
+  [
+    'POST',
+    '/api/focus/wake',
+    async (ctx) => {
+      // ยิงทันทีที่หน้าจอตื่น (ทั้ง beacon และ fetch) เพื่อบันทึก "เวลาตื่น" ฝั่งเซิร์ฟเวอร์
+      // ถ้าหน้าจอถูกล็อกกลับไปอย่างรวดเร็ว คำขอนี้จะยังถูกส่งถึง ทำให้จับเวลาได้ถูกต้อง
+      const row = loadOwnedSession(ctx, ctx.body.sessionId);
+      if (row.state !== 'running') return { ok: false, state: row.state, session: sessionView(row) };
+      if (row.wake_at) return { ok: true, wakeAt: row.wake_at, alreadyRecorded: true };
+      ctx.db.prepare('UPDATE focus_sessions SET wake_at = ? WHERE id = ?').run(ctx.now, row.id);
+      return { ok: true, wakeAt: ctx.now, alreadyRecorded: false };
+    },
+  ],
+
+  [
+    'POST',
+    '/api/focus/complete',
+    async (ctx) => {
+      const { db, now } = ctx;
+      const user = ctx.requireStudent();
+      const row = loadOwnedSession(ctx, ctx.body.sessionId);
+      if (row.state === 'completed') {
+        const subject = db.prepare('SELECT name FROM subjects WHERE id = ?').get(row.subject_id);
+        return {
+          ok: true,
+          duplicate: true,
+          reward: { bottles: row.reward_bottles, treats: 0, subjectName: subject?.name ?? '', minutesFocused: Math.floor((row.gap_seconds ?? 0) / 60) },
+          wallet: walletRows(db, user.id),
+          pet: loadPet(db, user.id, now),
+          streak: streakFor(db, user.id, now),
+        };
+      }
+      if (row.state !== 'running') {
+        throw conflict('เซสชันนี้จบไปแล้ว', 'session_finished');
+      }
+
+      // จุดตัดสินคือ "เวลาที่หน้าจอตื่นครั้งแรก" (บันทึกโดยเซิร์ฟเวอร์) ไม่ใช่เวลาที่ request มาถึง
+      const measuredAt = row.wake_at ?? now;
+      const serverGapMs = measuredAt - row.last_beat_at;
+      const elapsedMs = measuredAt - row.started_at;
+      const requiredMs = row.required_seconds * 1000;
+      const flags = [];
+
+      // จอปิดไปนานเท่าไร นักเรียนก็วัดได้เอง — ใช้ค่าที่น้อยกว่าระหว่างสองฝั่ง
+      // ช่วงที่ heartbeat ขาด (เน็ตหลุด/แท็บถูกพัก) จึงไม่ถูกนับเป็นเวลาโฟกัส
+      const claimedMs = Number(ctx.body.hiddenMs);
+      const hasClaim = Number.isFinite(claimedMs) && claimedMs > 0;
+
+      // แอป Android วัดเวลาจอดับเองจากฝั่งระบบ (elapsedRealtime) แม่นกว่ามาก
+      const nativeMs = Number(ctx.body.nativeMs);
+      const hasNative = Number.isFinite(nativeMs) && nativeMs > 0;
+      const platform = typeof ctx.body.platform === 'string' ? ctx.body.platform.slice(0, 12) : null;
+      const clientFault = typeof ctx.body.clientFault === 'string' ? ctx.body.clientFault.slice(0, 24) : null;
+
+      let gapMs = hasClaim ? Math.min(serverGapMs, claimedMs + 5_000) : serverGapMs;
+      if (hasNative) {
+        // heartbeat ขาดได้บ่อยตอนจอดับ (WebView ถูกพัก) จึงเผื่อช่วงห่าง 12 วินาที
+        gapMs = Math.min(serverGapMs, nativeMs + 12_000);
+        if (serverGapMs - nativeMs > 60_000) flags.push('native_mismatch');
+      }
+      if (!hasNative && hasClaim && claimedMs + 2_000 < serverGapMs) flags.push('client_limited');
+      if (!hasNative && !hasClaim) flags.push('no_client_claim');
+      if (!hasNative && row.beat_count < 2) flags.push('low_beats');
+
+      // แอปแจ้งเองว่าโดนขัดจังหวะ (สลับแอป / ปลดล็อกก่อนเวลา) → ขวดแตกทันที
+      if (clientFault) {
+        failTheSession(ctx, row, { reason: clientFault, gapMs, flags: [...flags, clientFault], nativeMs, platform });
+        return {
+          ok: false,
+          reason: clientFault,
+          gapSeconds: Math.floor(gapMs / 1000),
+          remainingSeconds: Math.max(0, Math.ceil((requiredMs - gapMs) / 1000)),
+          requiredSeconds: row.required_seconds,
+          message:
+            clientFault === 'app_switch'
+              ? 'สลับไปแอปอื่นระหว่างโฟกัส ขวดแตก! เริ่มนับใหม่เลย'
+              : 'ปลดล็อกหน้าจอก่อนครบเวลา ขวดแตก! เริ่มนับใหม่เลย',
+        };
+      }
+
+      const clientHiddenAt = Number(ctx.body.clientHiddenAt);
+      if (Number.isFinite(clientHiddenAt) && clientHiddenAt > 0 && row.last_beat_at - clientHiddenAt > RULES.staleBeatMs) {
+        // client อ้างว่าเพิ่งปิดจอ แต่ server ไม่ได้ยินสัญญาณมาก่อนหน้านั้น = สัญญาณขาด/ถูกตัด
+        flags.push('stale_beat');
+      }
+      if (gapMs > RULES.maxGapSeconds * 1000) {
+        failTheSession(ctx, row, { reason: 'too_long', gapMs, flags: [...flags, 'too_long'], nativeMs, platform });
+        throw conflict('ปล่อยทิ้งไว้นานเกินไป เริ่มเซสชันใหม่นะ', 'too_long');
+      }
+
+      if (gapMs < requiredMs) {
+        failTheSession(ctx, row, { reason: 'too_early', gapMs, flags, nativeMs, platform });
+        return {
+          ok: false,
+          reason: 'too_early',
+          gapSeconds: Math.floor(gapMs / 1000),
+          remainingSeconds: Math.ceil((requiredMs - gapMs) / 1000),
+          requiredSeconds: row.required_seconds,
+          message: `หน้าจอตื่นก่อนครบ ${Math.round(row.required_seconds / 60)} นาที ขวดแตก! เริ่มนับใหม่เลย`,
+        };
+      }
+
+      if (elapsedMs < requiredMs) {
+        failTheSession(ctx, row, { reason: 'too_early', gapMs, flags, nativeMs, platform });
+        return { ok: false, reason: 'too_early', gapSeconds: Math.floor(gapMs / 1000), requiredSeconds: row.required_seconds };
+      }
+
+      const subject = db.prepare('SELECT * FROM subjects WHERE id = ?').get(row.subject_id);
+      const streak = streakFor(db, user.id, now);
+      const bottles = RULES.bottlePerSession;
+      let treats = RULES.treatPerSession;
+      if (streak.current >= 7) treats += RULES.streakBonus7;
+      else if (streak.current >= 3) treats += RULES.streakBonus3;
+
+      ctx.tx(() => {
+        db.prepare(            `UPDATE focus_sessions SET state = 'completed', ended_at = ?, gap_seconds = ?, reward_bottles = ?, flags = ?,
+                                      native_ms = ?, platform = ?
+              WHERE id = ?`,
+        ).run(
+          now,
+          Math.floor(gapMs / 1000),
+          bottles,
+          flags.length ? JSON.stringify(flags) : null,
+          hasNative ? Math.floor(nativeMs) : null,
+          platform,
+          row.id,
+        );
+        db.prepare(
+          `INSERT INTO xp_ledger (user_id, subject_id, delta, reason, ref, created_at) VALUES (?, ?, ?, 'focus', ?, ?)`,
+        ).run(user.id, row.subject_id, bottles, row.id, now);
+        db.prepare(
+          `INSERT INTO treat_ledger (user_id, delta, reason, ref, created_at) VALUES (?, ?, 'focus', ?, ?)`,
+        ).run(user.id, treats, row.id, now);
+        ctx.audit(user.id, 'focus.complete', { subjectId: row.subject_id, gapSeconds: Math.floor(gapMs / 1000), bottles, flags });
+      });
+
+      const todayCount = db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM focus_sessions WHERE user_id = ? AND subject_id = ? AND state = 'completed' AND ended_at >= ?`,
+        )
+        .get(user.id, row.subject_id, ctx.startOfToday).n;
+
+      return {
+        ok: true,
+        reward: {
+          bottles,
+          treats,
+          subjectName: subject.name,
+          minutesFocused: Math.floor(gapMs / 60_000),
+          flagCount: flags.length,
+        },
+        wallet: walletRows(db, user.id),
+        pet: loadPet(db, user.id, now),
+        streak: streakFor(db, user.id, now),
+        today: { subjectSessions: todayCount, dailyCap: subject.daily_cap },
+      };
+    },
+  ],
+
+  [
+    'POST',
+    '/api/focus/cancel',
+    async (ctx) => {
+      const row = loadOwnedSession(ctx, ctx.body.sessionId);
+      if (row.state === 'running') {
+        const reason = str(ctx.body.reason ?? 'manual', { field: 'เหตุผล', min: 1, max: 40 });
+        ctx.db
+          .prepare(`UPDATE focus_sessions SET state = 'cancelled', ended_at = ?, fail_reason = ? WHERE id = ?`)
+          .run(ctx.now, reason, row.id);
+      }
+      return { ok: true };
+    },
+  ],
+
+  [
+    'GET',
+    '/api/focus/active',
+    async (ctx) => {
+      const user = ctx.requireStudent();
+      const row = ctx.db
+        .prepare(`SELECT * FROM focus_sessions WHERE user_id = ? AND state = 'running' ORDER BY started_at DESC`)
+        .get(user.id);
+      if (!row) return { session: null };
+      if (ctx.now - row.started_at > RULES.staleSessionMs) {
+        ctx.db.prepare(`UPDATE focus_sessions SET state = 'expired', ended_at = ? WHERE id = ?`).run(ctx.now, row.id);
+        return { session: null };
+      }
+      return { session: sessionView(row), gapMs: ctx.now - row.last_beat_at, requiredMs: row.required_seconds * 1000 };
+    },
+  ],
+
+  [
+    'GET',
+    '/api/focus/history',
+    async (ctx) => {
+      const user = ctx.requireStudent();
+      const limit = Math.min(50, Math.max(1, Number(ctx.query.limit ?? 20) || 20));
+      const rows = ctx.db
+        .prepare(
+          `SELECT s.*, sub.name AS subject_name FROM focus_sessions s
+             JOIN subjects sub ON sub.id = s.subject_id
+            WHERE s.user_id = ? ORDER BY s.started_at DESC LIMIT ?`,
+        )
+        .all(user.id, limit);
+      return {
+        items: rows.map((r) => ({
+          ...sessionView(r),
+          subjectName: r.subject_name,
+          day: dayKey(r.started_at),
+        })),
+      };
+    },
+  ],
+];
+
+function failTheSession(ctx, row, { reason, gapMs, flags, nativeMs, platform }) {
+  ctx.db
+    .prepare(
+      `UPDATE focus_sessions SET state = 'failed', ended_at = ?, gap_seconds = ?, fail_reason = ?, flags = ?,
+                                native_ms = ?, platform = ?
+        WHERE id = ?`,
+    )
+    .run(
+      ctx.now,
+      Math.floor(gapMs / 1000),
+      reason,
+      flags?.length ? JSON.stringify(flags) : null,
+      Number.isFinite(nativeMs) && nativeMs > 0 ? Math.floor(nativeMs) : null,
+      platform ?? null,
+      row.id,
+    );
+  ctx.audit(row.user_id, 'focus.fail', { reason, gapMs, flags });
+}

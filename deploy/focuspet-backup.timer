@@ -1,0 +1,28 @@
+# ===========================================================================
+#  FocusPet — ตัวตั้งเวลาสำรองฐานข้อมูล (ทุกวัน 22:00 ตามเวลาเครื่อง)
+# ===========================================================================
+#  ติดตั้งคู่กับ focuspet-backup.service:
+#    sudo systemctl enable --now focuspet-backup.timer
+#    systemctl list-timers focuspet-backup.timer
+#
+#  เครื่องต้องตั้งเขตเวลาเป็นไทยก่อน ไม่งั้น 22:00 จะเป็นเวลา UTC:
+#    sudo timedatectl set-timezone Asia/Bangkok
+# ===========================================================================
+
+[Unit]
+Description=FocusPet — ตั้งเวลาสำรองฐานข้อมูลทุกวัน 22:00
+Documentation=file:///opt/focuspet/deploy/README.md
+
+[Timer]
+# ทุกวันเวลา 22:00 (หลังเลิกเรียน ไม่ชนช่วงที่มีคนใช้งาน)
+OnCalendar=*-*-* 22:00:00
+# ถ้าเครื่องปิดอยู่ตอน 22:00 (เช่น ปิดเครื่องช่วงปิดเทอม) ให้รันทันทีที่เปิดเครื่องครั้งถัดไป
+Persistent=true
+# สุ่มหน่วงไม่เกิน 5 นาที กันกรณีหลายงานเด้งพร้อมกัน
+RandomizedDelaySec=300
+# ชื่อ service ที่จะถูกเรียก (ไม่ต้องใส่ก็ได้ เพราะชื่อไฟล์ตรงกัน แต่เขียนไว้ให้ชัด)
+Unit=focuspet-backup.service
+
+[Install]
+# timer ต้องผูกกับ timers.target ไม่ใช่ multi-user.target
+WantedBy=timers.target

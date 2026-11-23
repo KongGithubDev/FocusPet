@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="th">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#FFF7F0" />
+    <meta name="description" content="ประกาศความเป็นส่วนตัวของ FocusPet — เก็บข้อมูลอะไร ใช้ทำอะไร และขอลบได้อย่างไร" />
+    <title>ประกาศความเป็นส่วนตัว · FocusPet</title>
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/css/style.css" />
+  </head>
+  <body>
+    <main class="app" style="padding:20px 16px 48px">
+      <h1 style="margin:0 0 4px">ประกาศความเป็นส่วนตัว</h1>
+      <p class="muted">FocusPet · ระบบเก็บขวด XP จากการวางโทรศัพท์ระหว่างเรียน</p>
+      <div class="card" id="privacy-root">กำลังโหลด…</div>
+      <p class="center"><a class="btn btn-sm btn-ghost" href="/">กลับไปที่แอป</a></p>
+    </main>
+    <script type="module">
+      import { privacyHtml } from '/js/privacy.js';
+      document.getElementById('privacy-root').innerHTML = privacyHtml();
+    </script>
+  </body>
+</html>

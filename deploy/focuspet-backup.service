@@ -1,0 +1,58 @@
+# ===========================================================================
+#  FocusPet — งานสำรองฐานข้อมูล (รันครั้งเดียวจบ ถูกเรียกโดย focuspet-backup.timer)
+# ===========================================================================
+#
+#  วิธีติดตั้ง:
+#    sudo cp /opt/focuspet/deploy/focuspet-backup.service /etc/systemd/system/
+#    sudo cp /opt/focuspet/deploy/focuspet-backup.timer   /etc/systemd/system/
+#    sudo systemctl daemon-reload
+#    sudo systemctl enable --now focuspet-backup.timer
+#
+#  ตรวจผล:
+#    systemctl list-timers focuspet-backup.timer      # ดูว่าจะรันครั้งถัดไปเมื่อไร
+#    sudo systemctl start focuspet-backup.service     # สั่งสำรองเดี๋ยวนี้ (ทดสอบ)
+#    journalctl -u focuspet-backup.service -n 30      # ดูผลการสำรองครั้งล่าสุด
+#    ls -lh /opt/focuspet/backups
+# ===========================================================================
+
+[Unit]
+Description=FocusPet — สำรองฐานข้อมูลประจำวัน
+Documentation=file:///opt/focuspet/deploy/README.md
+# ไม่ต้องรอ focuspet.service เพราะ scripts/backup.js ทำ wal_checkpoint ได้แม้เซิร์ฟเวอร์ยังทำงานอยู่
+After=network-online.target
+
+[Service]
+# oneshot = รันจบแล้วถือว่าเสร็จ ไม่ใช่ service ที่ต้องค้างไว้
+Type=oneshot
+
+# ใช้ผู้ใช้เดียวกับเซิร์ฟเวอร์ เพื่อให้สิทธิ์ไฟล์ฐานข้อมูล/ไฟล์สำรองตรงกัน
+User=focuspet
+Group=focuspet
+WorkingDirectory=/opt/focuspet
+
+Environment=NODE_ENV=production
+Environment=DB_PATH=/opt/focuspet/data/app.db
+Environment=BACKUP_DIR=/opt/focuspet/backups
+# เก็บไฟล์สำรองย้อนหลัง 14 วัน ที่เก่ากว่านั้น script จะลบให้เอง
+Environment=BACKUP_KEEP_DAYS=14
+Environment=TZ_OFFSET_MINUTES=420
+
+# scripts/backup.js จะ exit 1 ถ้าไฟล์สำเนาเสียหาย → systemd ขึ้นสถานะ failed ให้เห็น
+# ใช้ path เต็มของ npm (ตรวจด้วย `which npm`)
+ExecStart=/usr/bin/npm run backup
+
+# ---- การปิดกั้นความเสี่ยง (เหมือน focuspet.service) ----------------------
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/focuspet/data /opt/focuspet/backups
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+UMask=0077
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=focuspet-backup

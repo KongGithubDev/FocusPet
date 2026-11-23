@@ -1,0 +1,54 @@
+# ===========================================================================
+#  ไฟล์ที่ "ไม่" ต้องส่งเข้า build context ของ Docker
+#  ยิ่งส่งน้อย build ยิ่งเร็ว และไม่เสี่ยงให้ความลับหลุดเข้าไปใน image
+# ===========================================================================
+
+# ---- dependency (ติดตั้งใหม่ใน image ด้วย npm ci) ----
+node_modules/
+
+# ---- ข้อมูลจริง / ความลับ (ห้ามเข้า image เด็ดขาด) ----
+data/
+backups/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*credentials*.txt
+keystore.properties
+*.jks
+*.keystore
+*.p12
+.env
+.env.*
+
+# ---- log ----
+*.log
+logs/
+
+# ---- แอป Android / Capacitor (ไม่เกี่ยวกับเซิร์ฟเวอร์เลย และหนักมาก) ----
+android/
+capacitor.config.json
+*.apk
+*.aab
+*.idsig
+
+# ---- git / เครื่องมือ / ระบบปฏิบัติการ ----
+.git/
+.gitignore
+.github/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+
+# ---- ไฟล์ที่ไม่ต้องใช้ตอนรัน ----
+test/
+deploy/
+Dockerfile
+.dockerignore
+fly.toml
+render.yaml
+README.md
+PRODUCTION_HANDOFF.md

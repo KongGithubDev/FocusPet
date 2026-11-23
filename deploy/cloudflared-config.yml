@@ -1,0 +1,99 @@
+# ===========================================================================
+#  FocusPet — Cloudflare Tunnel (cloudflared) ตัวอย่างไฟล์ตั้งค่า
+# ===========================================================================
+#
+#  ใช้เมื่อโรงเรียน "ไม่มีไอพีสาธารณะ" หรือเราเตอร์ forward พอร์ตไม่ได้
+#  (เน็ตโรงเรียนส่วนใหญ่อยู่หลัง NAT ของผู้ให้บริการ → เปิดพอร์ต 80/443 ไม่ได้)
+#
+#  หลักการทำงาน: cloudflared บนเครื่องเซิร์ฟเวอร์ "ต่อออก" ไปหา Cloudflare
+#  แล้ว Cloudflare ส่งคำขอจากอินเทอร์เน็ตย้อนกลับมาตามท่อนั้น
+#  → ไม่ต้องเปิดพอร์ตขาเข้าเลยแม้แต่พอร์ตเดียว + ได้ HTTPS ฟรีอัตโนมัติ
+#
+#  ต้องมี: โดเมนที่ย้าย nameserver มาอยู่กับ Cloudflare แล้ว (แพ็กเกจฟรีใช้ได้)
+#
+# ---------------------------------------------------------------------------
+#  ขั้นตอนติดตั้ง (Linux)
+# ---------------------------------------------------------------------------
+#    # 1) ติดตั้ง cloudflared
+#    curl -L https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb \
+#      -o cloudflared.deb && sudo dpkg -i cloudflared.deb
+#
+#    # 2) ล็อกอิน (เปิดลิงก์ที่ขึ้นมาในเบราว์เซอร์ แล้วเลือกโดเมนของโรงเรียน)
+#    cloudflared tunnel login
+#
+#    # 3) สร้างท่อชื่อ focuspet → ได้ไฟล์ credentials เป็น <UUID>.json ใน ~/.cloudflared/
+#    cloudflared tunnel create focuspet
+#
+#    # 4) คัดลอกไฟล์นี้ไปเป็นค่าตั้งจริง แล้วแก้ tunnel/credentials-file/hostname
+#    sudo mkdir -p /etc/cloudflared
+#    sudo cp /opt/focuspet/deploy/cloudflared-config.yml /etc/cloudflared/config.yml
+#    sudo nano /etc/cloudflared/config.yml
+#
+#    # 5) ผูกชื่อโดเมนเข้ากับท่อ (Cloudflare สร้าง CNAME ให้เอง)
+#    cloudflared tunnel route dns focuspet focuspet.example.com
+#
+#    # 6) ทดสอบก่อน แล้วค่อยติดตั้งเป็น service ให้ขึ้นเองตอนบูต
+#    cloudflared --config /etc/cloudflared/config.yml tunnel run
+#    sudo cloudflared --config /etc/cloudflared/config.yml service install
+#    sudo systemctl enable --now cloudflared
+#    systemctl status cloudflared
+#
+#  ขั้นตอนบน Windows: ติดตั้งด้วย `winget install Cloudflare.cloudflared`
+#  ไฟล์ตั้งค่าอยู่ที่ C:\Windows\System32\config\systemprofile\.cloudflared\config.yml
+#  แล้วสั่ง `cloudflared service install`
+#
+# ---------------------------------------------------------------------------
+#  !! สำคัญ: Cloudflare Tunnel เป็น reverse proxy เหมือนกัน !!
+# ---------------------------------------------------------------------------
+#  หลังท่อใช้งานได้แล้ว (เปิด https://focuspet.example.com ผ่าน) จึงตั้งค่าเหล่านี้:
+#    TRUST_PROXY=1                                  (ให้เซิร์ฟเวอร์เชื่อ X-Forwarded-Proto/For)
+#    ALLOWED_ORIGINS=https://focuspet.example.com   (ให้แอป Android เรียก API ได้)
+#    HOST=127.0.0.1                                 (ปิดการต่อตรงจากวง LAN ข้าม proxy)
+#  แล้ว `sudo systemctl restart focuspet`
+#
+#  ตรวจว่าคุกกี้ได้ธง Secure: ดู deploy/README.md ข้อ ง
+# ===========================================================================
+
+# ---- UUID ของท่อ — คัดลอกจากผลลัพธ์ `cloudflared tunnel create focuspet` ----
+# ใส่เป็นชื่อท่อก็ได้ แต่ใส่ UUID ชัดเจนกว่าเวลามีหลายท่อ
+tunnel: 00000000-0000-0000-0000-000000000000
+
+# ---- ไฟล์ credentials ของท่อ (ห้ามเอาขึ้น git เด็ดขาด เป็นความลับ) ----
+credentials-file: /etc/cloudflared/00000000-0000-0000-0000-000000000000.json
+
+# ---- log ----
+loglevel: info
+# เก็บ log ลงไฟล์ (ถ้าไม่ใส่ จะไปอยู่ใน journald ของ systemd)
+# logfile: /var/log/cloudflared.log
+
+# ---- ตั้งค่าการเชื่อมต่อ ----
+# จำนวนการเชื่อมต่อขาออกไป Cloudflare (ค่าตั้งต้น 4 — เน็ตโรงเรียนช้าลดเป็น 2 ได้)
+protocol: quic
+retries: 5
+grace-period: 30s
+
+# ---- กฎการส่งต่อคำขอ ----
+# อ่านจากบนลงล่าง เจอกฎแรกที่ตรงแล้วใช้เลย
+# กฎสุดท้ายที่มีแต่ service ต้องมีเสมอ (เป็นกรณีไม่ตรงอะไรเลย)
+ingress:
+  # --- โดเมนหลักของระบบ → เซิร์ฟเวอร์ Node บนเครื่องเดียวกัน ---
+  - hostname: focuspet.example.com
+    service: http://127.0.0.1:3000
+    originRequest:
+      # ไม่ต้องตรวจใบรับรองของต้นทาง เพราะต่อผ่าน 127.0.0.1 ด้วย HTTP อยู่แล้ว
+      noTLSVerify: true
+      # เวลารอต่อเชื่อมต้นทาง
+      connectTimeout: 10s
+      # จำนวนการเชื่อมต่อค้างไว้กับต้นทาง
+      keepAliveConnections: 10
+      keepAliveTimeout: 90s
+      # ส่ง Host เดิมไปให้เซิร์ฟเวอร์ (เซิร์ฟเวอร์ใช้ตรวจ same-origin ของ CORS)
+      httpHostHeader: focuspet.example.com
+
+  # --- (ทางเลือก) เปิดเฉพาะ /healthz ให้ระบบเฝ้าระวังภายนอกเรียกได้ ---
+  # - hostname: health.focuspet.example.com
+  #   path: ^/healthz$
+  #   service: http://127.0.0.1:3000
+
+  # --- กฎปิดท้าย: คำขอที่ไม่ตรงโดเมนข้างบน ตอบ 404 (ห้ามลบบรรทัดนี้) ---
+  - service: http_status:404

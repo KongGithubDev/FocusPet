@@ -1,0 +1,46 @@
+# ---- dependencies ----
+node_modules/
+
+# ---- ข้อมูลจริง / ความลับ (ห้ามเข้า git เด็ดขาด) ----
+data/
+backups/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*credentials*.txt
+keystore.properties
+*.jks
+*.keystore
+*.p12
+.env
+.env.*
+!.env.example
+
+# ---- log ----
+*.log
+logs/
+
+# ---- Android / Capacitor build ----
+android/app/build/
+android/build/
+android/.gradle/
+android/local.properties
+android/app/release/
+android/capacitor-cordova-android-plugins/
+*.apk
+*.aab
+*.idsig
+
+# ---- เครื่องมือ/ระบบปฏิบัติการ ----
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
+
+# ---- ไฟล์ที่ cap sync คัดลอกเข้ามา (ของจริงอยู่ใน public/) ----
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json

@@ -1,0 +1,8 @@
+# ใช้ LF ใน repo เสมอ ไม่ว่าเครื่องไหน (เลี่ยงปัญหา diff ทั้งไฟล์บน Windows)
+* text=auto eol=lf
+*.png binary
+*.jks binary
+*.apk binary
+gradlew text eol=lf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
