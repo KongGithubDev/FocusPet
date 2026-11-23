@@ -1,6 +1,7 @@
 package com.focuspet.app;
 
 import android.app.AlarmManager;
+import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -63,12 +64,19 @@ public class FocusService extends Service {
     private static final int REWARD_ID = 4712;
     /** เผื่อเวลาให้คำขอเดินทางถึงเซิร์ฟเวอร์ ก่อนสรุปผลตอนครบเวลาพอดี */
     private static final long COMPLETE_MARGIN_MS = 1500;
+    /**
+     * ช่วงผ่อนผันเมื่อ "จอติดขึ้นมาเองโดยที่ยังล็อกอยู่" (แจ้งเตือนเด้ง / AOD / เครื่องสั่น)
+     * ถ้าจอดับกลับภายในเวลานี้ถือว่ายังหลับต่อ · ถ้ายังติดอยู่เกินนี้ถือว่าตื่นจริง ขวดแตก
+     * ปลดล็อกเครื่อง (USER_PRESENT) ถือว่าตื่นทันทีไม่ว่าจะกี่วินาที
+     */
+    private static final long BLINK_GRACE_MS = 5000;
     private static final long WAKELOCK_TIMEOUT_MS = 30 * 60_000L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService net = Executors.newSingleThreadExecutor();
 
     private PowerManager power;
+    private KeyguardManager keyguard;
     private PowerManager.WakeLock wakeLock;
     private NotificationManager notifications;
     private BroadcastReceiver screenReceiver;
@@ -86,6 +94,7 @@ public class FocusService extends Service {
     private long darkAccumMs = 0;
     private long darkStartElapsed = -1;
     private boolean busy = false;         // กำลังคุยกับเซิร์ฟเวอร์อยู่ กันยิงซ้ำ
+    private boolean screenOff = false;    // สถานะจอจาก broadcast (เชื่อถือได้กว่า isInteractive)
     private String lastResult = "";       // ข้อความล่าสุดไว้โชว์ในแอป
     private long bottlesToday = 0;
 
@@ -93,6 +102,7 @@ public class FocusService extends Service {
     public void onCreate() {
         super.onCreate();
         power = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        keyguard = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
         notifications = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         createChannels();
         restore();
@@ -103,6 +113,7 @@ public class FocusService extends Service {
         String action = intent == null ? ACTION_ARM : intent.getStringExtra("action");
         if (action == null) action = intent.getAction() == null ? ACTION_ARM : intent.getAction();
 
+        Log.i(TAG, "onStartCommand action=" + action + " armed=" + armed + " session=" + sessionId);
         if (ACTION_DISARM.equals(action)) {
             disarm();
             return START_NOT_STICKY;
@@ -122,8 +133,10 @@ public class FocusService extends Service {
         }
 
         armed = true;
+        screenOff = !power.isInteractive();
         save();
         startForegroundSafely();
+        Log.i(TAG, "foreground started, screenDark=" + isScreenDark());
         registerScreenReceiver();
 
         if (ACTION_TICK.equals(action)) {
@@ -154,6 +167,8 @@ public class FocusService extends Service {
 
     /** จอเพิ่งดับ: ถ้ายังไม่มีเซสชัน ให้ขอเริ่มใหม่ ถ้ามีแล้วให้นับต่อ */
     private void beginDarkPeriod() {
+        Log.i(TAG, "beginDarkPeriod session=" + sessionId + " darkAccum=" + darkAccumMs);
+        handler.removeCallbacks(blinkRunnable);
         if (darkStartElapsed < 0) darkStartElapsed = SystemClock.elapsedRealtime();
         save();
         if (sessionId.isEmpty()) {
@@ -247,6 +262,7 @@ public class FocusService extends Service {
      */
     private void requestComplete(String fault) {
         if (busy || sessionId.isEmpty()) return;
+        Log.i(TAG, "requestComplete fault=" + fault + " darkMs=" + darkMs());
         busy = true;
         final String id = sessionId;
         final long dark = darkMs();
@@ -364,10 +380,18 @@ public class FocusService extends Service {
             public void onReceive(Context context, Intent intent) {
                 String action = intent == null ? null : intent.getAction();
                 if (action == null) return;
+                Log.i(TAG, "screen event " + action + " interactive=" + (power != null && power.isInteractive()));
                 if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                    screenOff = true;
+                    handler.removeCallbacks(blinkRunnable);
                     if (!armed) return;
                     beginDarkPeriod();
-                } else if (Intent.ACTION_SCREEN_ON.equals(action) || Intent.ACTION_USER_PRESENT.equals(action)) {
+                } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
+                    screenOff = false;
+                    onScreenLit();
+                } else if (Intent.ACTION_USER_PRESENT.equals(action)) {
+                    screenOff = false;
+                    handler.removeCallbacks(blinkRunnable);
                     onScreenAwake();
                 }
             }
@@ -394,7 +418,47 @@ public class FocusService extends Service {
         receiverRegistered = false;
     }
 
+    /**
+     * จอติดขึ้นมา — ยังไม่ตัดสินทันที
+     * ถ้าเครื่องยังล็อกอยู่ ให้รอ BLINK_GRACE_MS เผื่อเป็นแค่แจ้งเตือนเด้งแล้วจอดับกลับ
+     * ระหว่างนั้นหยุดนับเวลาหลับไว้ก่อน (ช่วงที่จอติดต้องไม่ถูกนับเป็นเวลาโฟกัส)
+     */
+    private void onScreenLit() {
+        Log.i(TAG, "onScreenLit locked=" + isLocked() + " session=" + sessionId + " darkMs=" + darkMs());
+        if (!armed || sessionId.isEmpty()) return;
+        handler.removeCallbacks(completeRunnable);
+        closeDarkPeriod();
+        save();
+        if (!isLocked()) {
+            onScreenAwake();
+            return;
+        }
+        handler.removeCallbacks(blinkRunnable);
+        handler.postDelayed(blinkRunnable, BLINK_GRACE_MS);
+        updateNotification();
+    }
+
+    /** ครบช่วงผ่อนผันแล้วจอยังติดอยู่ = ตื่นจริง */
+    private final Runnable blinkRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!armed || sessionId.isEmpty()) return;
+            if (screenOff) {
+                // จอดับกลับไปแล้วระหว่างรอ — SCREEN_OFF จัดการต่อให้เอง
+                return;
+            }
+            Log.i(TAG, "blink grace expired → ถือว่าตื่นจริง");
+            onScreenAwake();
+        }
+    };
+
+    private boolean isLocked() {
+        return keyguard != null && keyguard.isKeyguardLocked();
+    }
+
     private void onScreenAwake() {
+        Log.i(TAG, "onScreenAwake session=" + sessionId + " darkMs=" + darkMs());
+        handler.removeCallbacks(blinkRunnable);
         handler.removeCallbacks(completeRunnable);
         long dark = darkMs();
         closeDarkPeriod();

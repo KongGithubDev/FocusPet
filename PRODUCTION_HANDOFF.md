@@ -11,7 +11,7 @@
 | --- | --- | --- |
 | ฟีเจอร์หลัก (โฟกัส 10 นาที → ขวด XP → แลกคะแนน) | ✅ ทำงาน | ทดสอบบนเครื่องจริง + เทสต์ |
 | ล็อกอินด้วยรหัสประจำตัวนักเรียน | ✅ ทำงาน | `47651` → วัชรพงศ์ นามแสง · ม.6/13 |
-| **โหมดอัตโนมัติ / ทำงานเบื้องหลัง** | ✅ ทำงาน | foreground service เริ่ม-จบรอบเองตอนปิดจอ (`FocusService.java`) |
+| **โหมดอัตโนมัติ / ทำงานเบื้องหลัง** | ✅ ทดสอบบนเครื่องจริงแล้ว | ปิดจอ → ได้ขวดเองตอนครบเวลาโดยไม่ต้องเปิดจอ (`completed · native_ms 61514 · bottles 1`) แล้วต่อรอบถัดไปอัตโนมัติ |
 | เทสต์ | ✅ ผ่านทั้งหมด | `npm test` (ดูจำนวนล่าสุดที่ท้ายหัวข้อ 2) |
 | แอป Android | ✅ **release เซ็นชื่อแล้ว** | `apksigner verify` ผ่าน v1/v2/v3 · `pkgFlags` ไม่มี `DEBUGGABLE` |
 | รหัสผ่านตัวอย่าง | ✅ ไม่เหลือแล้ว | `npm run harden` ปิดบัญชีเดโม 9 บัญชี + สุ่มรหัสใหม่ให้ `admin`/`47651` |
@@ -274,6 +274,15 @@ adb shell dumpsys package com.focuspet.app | grep pkgFlags        # ต้อง
 - แอปยิงไป `https://localhost` (androidScheme) → ต้องกรอก IP เซิร์ฟเวอร์เอง และต้องมี Bearer token
   `allowMixedContent` ยังต้องเป็น `true` ตราบใดที่เซิร์ฟเวอร์เป็น `http://` (WebView จะบล็อกคำขอข้ามโปรโตคอล)
 - `navigator.sendBeacon` แนบ `Authorization` ไม่ได้ → ใช้ `beacon()` ใน `public/js/api.js` ที่สลับไปใช้ `fetch(keepalive)` เมื่อมี token
+- **`PowerManager.isInteractive()` เชื่อไม่ได้ตอนจอเพิ่งดับ** — เครื่องทดสอบรายงาน `interactive=true` ในวินาทีที่ได้ `ACTION_SCREEN_OFF`
+  `FocusService` จึงยึดสถานะจาก broadcast (`screenOff`) เป็นหลัก
+- โทรศัพท์จริงมีแอปอื่นปลุกจอเองบ่อย (แจ้งเตือน/AOD/ยกเครื่องขึ้น) ทำให้ขวดแตกทั้งที่นักเรียนไม่ได้แตะ
+  จึงมี **ช่วงผ่อนผัน 5 วินาที** เมื่อจอติดขณะเครื่องยังล็อกอยู่ (ปลดล็อกจริง = ตื่นทันที ไม่ผ่อนผัน)
+- เวลาทดสอบโหมดอัตโนมัติ ให้เปิดห้ามรบกวน (`adb shell settings put global zen_mode 1`) และอย่าแตะเครื่อง
+  ไม่งั้นแจ้งเตือนจะปลุกจอแล้วขวดแตกก่อนครบเวลา (อย่าลืมคืนค่าเป็น 0)
+- `adb shell input keyevent 26` เป็นปุ่ม **สลับ** เปิด/ปิดจอ — ถ้าจอดับอยู่แล้วจะกลายเป็นเปิดจอ ตรวจสถานะก่อนเสมอ
+- `startForegroundService` คืนค่าทันที อย่าอ่าน SharedPreferences ต่อแล้วคาดว่า service เขียนค่าแล้ว
+  (`ScreenStatePlugin.arm()` จึงเขียน `armed/baseUrl/token` ลง prefs เองก่อนสตาร์ต)
 
 **ADB (Wireless debugging)**
 - เครื่องหลุดบ่อยเพราะจอหลับ/ปิด wireless debugging → `adb kill-server && adb start-server` แล้วรอ mDNS ประกาศ, ตรวจ `adb devices`

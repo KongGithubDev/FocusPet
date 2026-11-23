@@ -604,6 +604,11 @@ async function viewHome() {
   const mood = moodOf(pet);
   const autoArmed = Boolean(auto?.armed);
 
+  // เคยเปิดโหมดอัตโนมัติไว้แต่ service ไม่ได้ทำงานแล้ว (เช่นถูกระบบประหยัดแบตฆ่า) → สั่งเปิดใหม่ให้เงียบ ๆ
+  if (autoArmed && auto?.serviceRunning === false && endpoint.base && storedToken()) {
+    screenState.arm({ baseUrl: endpoint.base, token: storedToken() });
+  }
+
   const active = hs.session
     ? `<div class="focus-cta"><h3>มีเซสชันค้างอยู่ 🌙</h3>
         <p>กดเพื่อกลับไปหน้าโหมดหลับของวิชา ${esc(hs.session.subjectName ?? '')}</p>

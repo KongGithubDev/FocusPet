@@ -1,6 +1,7 @@
 package com.focuspet.app;
 
 import android.Manifest;
+import android.app.ActivityManager;
 import android.app.KeyguardManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -126,6 +127,17 @@ public class ScreenStatePlugin extends Plugin {
         tracking = false;
         save();
 
+        // เขียนสถานะลง prefs ตรงนี้เลย ไม่รอ service สตาร์ต
+        // (startForegroundService คืนค่าทันที ถ้าไปอ่าน prefs ต่อจะยังเป็นค่าเก่า)
+        getContext()
+            .getApplicationContext()
+            .getSharedPreferences(FocusService.PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("armed", true)
+            .putString("baseUrl", baseUrl)
+            .putString("token", token)
+            .apply();
+
         Intent intent = new Intent(getContext(), FocusService.class);
         intent.setAction(FocusService.ACTION_ARM);
         intent.putExtra("action", FocusService.ACTION_ARM);
@@ -205,6 +217,21 @@ public class ScreenStatePlugin extends Plugin {
         call.resolve(out);
     }
 
+    /** ระบบคืนเฉพาะ service ของแอปตัวเองตั้งแต่ Android 8 — พอใช้ตรวจว่าโหมดยังทำงานอยู่ */
+    @SuppressWarnings("deprecation")
+    private boolean isServiceRunning() {
+        try {
+            ActivityManager am = (ActivityManager) getContext().getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) return false;
+            for (ActivityManager.RunningServiceInfo info : am.getRunningServices(Integer.MAX_VALUE)) {
+                if (FocusService.class.getName().equals(info.service.getClassName())) return true;
+            }
+        } catch (Exception ignored) {
+            // บางรุ่นจำกัดข้อมูลนี้ — ถือว่าไม่รู้
+        }
+        return false;
+    }
+
     private void startFocusService(Intent intent) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -236,6 +263,7 @@ public class ScreenStatePlugin extends Plugin {
                 == PackageManager.PERMISSION_GRANTED;
         }
         out.put("notificationsAllowed", notifications);
+        out.put("serviceRunning", isServiceRunning());
         return out;
     }
 
