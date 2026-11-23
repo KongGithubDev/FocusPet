@@ -1237,6 +1237,7 @@ function showSleepScreen(session, { resume = false } = {}) {
       </div>
       <div class="sleep-actions">
         <button class="btn btn-primary" data-action="lock-hint">ปิดหน้าจอเลย</button>
+        ${state.meta?.testMode ? '<button class="btn btn-mint" data-action="test-finish">🧪 จบรอบนี้ทันที</button>' : ''}
         <button class="btn" data-action="cancel-sleep">ยกเลิกและเริ่มใหม่</button>
       </div>
       <p class="sleep-hint">${nativeMode
@@ -1389,6 +1390,19 @@ function showSleepScreen(session, { resume = false } = {}) {
   el.querySelector('[data-action="lock-hint"]').addEventListener('click', () => {
     toast('กดปุ่มเพาเวอร์ 1 ครั้งเพื่อปิดจอ แล้ววางโทรศัพท์ลง', 'info', 4200);
     vibrate(25);
+  });
+  // โหมดทดสอบ: จบรอบทันทีโดยไม่ต้องรอครบเวลา (ปุ่มนี้มีเฉพาะเมื่อเซิร์ฟเวอร์เปิด TEST_MODE)
+  el.querySelector('[data-action="test-finish"]')?.addEventListener('click', async () => {
+    if (finishing) return;
+    finishing = true;
+    try {
+      const res = await api.testFinish();
+      cleanup();
+      await showReward(res, session);
+    } catch (err) {
+      finishing = false;
+      toast(err.message, 'error');
+    }
   });
   el.querySelector('[data-action="cancel-sleep"]').addEventListener('click', async () => {
     cleanup();
