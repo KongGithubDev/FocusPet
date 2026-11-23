@@ -46,6 +46,66 @@ export const screenState = {
     }
   },
 
+  /* ----------------------------------------------- โหมดอัตโนมัติ (เบื้องหลัง) */
+
+  /**
+   * เปิดโหมดอัตโนมัติ — ส่งที่อยู่เซิร์ฟเวอร์กับโทเคนให้ service ฝั่ง Android
+   * จากนั้น service จะเริ่ม/จบเซสชันเองเมื่อนักเรียนปิดจอ แม้แอปจะถูกปิดไปแล้ว
+   */
+  async arm({ baseUrl, token }) {
+    const p = plugin();
+    if (!p?.arm) return null;
+    try {
+      return await p.arm({ baseUrl, token });
+    } catch {
+      return null;
+    }
+  },
+
+  async disarm() {
+    const p = plugin();
+    if (!p?.disarm) return null;
+    try {
+      return await p.disarm();
+    } catch {
+      return null;
+    }
+  },
+
+  /** สถานะโหมดอัตโนมัติล่าสุด (armed, กำลังนับอยู่ไหม, ผลล่าสุด) */
+  async autoState() {
+    const p = plugin();
+    if (!p?.autoState) return null;
+    try {
+      return await p.autoState();
+    } catch {
+      return null;
+    }
+  },
+
+  /** โหมดอัตโนมัติใช้ได้เฉพาะแอปที่มี service นี้ (APK รุ่นใหม่) */
+  autoAvailable: () => Boolean(plugin()?.arm),
+
+  async requestNotificationPermission() {
+    const p = plugin();
+    if (!p?.requestNotificationPermission) return null;
+    try {
+      return await p.requestNotificationPermission();
+    } catch {
+      return null;
+    }
+  },
+
+  async openBatterySettings() {
+    const p = plugin();
+    if (!p?.openBatterySettings) return null;
+    try {
+      return await p.openBatterySettings();
+    } catch {
+      return null;
+    }
+  },
+
   /** อีเวนต์จากระบบ (จอดับ/จอตื่น/สลับแอป) — ใช้เสริม UI ถ้ามี */
   onChange(cb) {
     const p = plugin();

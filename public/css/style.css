@@ -1809,3 +1809,21 @@ input[type='range']::-moz-range-thumb {
   display: inline-block;
   user-select: all;
 }
+
+/* ---------------------------------------- โหมดอัตโนมัติ (แอป Android) */
+
+.auto-card.armed {
+  border: 1px solid rgba(120, 190, 150, 0.6);
+  background: linear-gradient(180deg, rgba(168, 230, 207, 0.22), rgba(255, 255, 255, 0.9));
+}
+
+.auto-tips {
+  margin: 0 0 14px;
+  padding-left: 20px;
+  line-height: 1.6;
+  font-size: 0.92rem;
+}
+
+.auto-tips li {
+  margin-bottom: 8px;
+}

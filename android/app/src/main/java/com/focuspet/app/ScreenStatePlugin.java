@@ -1,16 +1,23 @@
 package com.focuspet.app;
 
+import android.Manifest;
 import android.app.KeyguardManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.provider.Settings;
+
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -98,6 +105,138 @@ public class ScreenStatePlugin extends Plugin {
     @PluginMethod
     public void getState(PluginCall call) {
         call.resolve(state());
+    }
+
+    /* ------------------------------------------------- โหมดอัตโนมัติ (บริการ) */
+
+    /**
+     * เปิดโหมดอัตโนมัติ: ส่งที่อยู่เซิร์ฟเวอร์ + โทเคนให้ FocusService
+     * แล้วให้ service เป็นคนเฝ้าหน้าจอและคุยกับเซิร์ฟเวอร์เองแม้ปิดแอป
+     */
+    @PluginMethod
+    public void arm(PluginCall call) {
+        String baseUrl = call.getString("baseUrl", "");
+        String token = call.getString("token", "");
+        if (baseUrl == null || baseUrl.isEmpty() || token == null || token.isEmpty()) {
+            call.reject("ต้องส่ง baseUrl และ token");
+            return;
+        }
+        // โหมดอัตโนมัติกับการจับเวลาจากหน้าเว็บทำงานพร้อมกันไม่ได้ — ปิดฝั่งหน้าเว็บก่อน
+        closeDarkPeriod();
+        tracking = false;
+        save();
+
+        Intent intent = new Intent(getContext(), FocusService.class);
+        intent.setAction(FocusService.ACTION_ARM);
+        intent.putExtra("action", FocusService.ACTION_ARM);
+        intent.putExtra("baseUrl", baseUrl);
+        intent.putExtra("token", token);
+        startFocusService(intent);
+        call.resolve(autoStateObject());
+    }
+
+    @PluginMethod
+    public void disarm(PluginCall call) {
+        Intent intent = new Intent(getContext(), FocusService.class);
+        intent.setAction(FocusService.ACTION_DISARM);
+        intent.putExtra("action", FocusService.ACTION_DISARM);
+        try {
+            getContext().startService(intent);
+        } catch (Exception ignored) {
+            // service ไม่ได้ทำงานอยู่
+        }
+        getContext()
+            .getApplicationContext()
+            .getSharedPreferences(FocusService.PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("armed", false)
+            .apply();
+        call.resolve(autoStateObject());
+    }
+
+    /** สถานะล่าสุดของโหมดอัตโนมัติ (service เขียนลง SharedPreferences ทุกครั้งที่เปลี่ยน) */
+    @PluginMethod
+    public void autoState(PluginCall call) {
+        call.resolve(autoStateObject());
+    }
+
+    /** ขอสิทธิ์แสดงการแจ้งเตือน (Android 13+) — ไม่ได้สิทธิ์ก็ยังทำงาน แค่ไม่เห็นการแจ้งเตือน */
+    @PluginMethod
+    public void requestNotificationPermission(PluginCall call) {
+        JSObject out = new JSObject();
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            out.put("granted", true);
+            call.resolve(out);
+            return;
+        }
+        boolean granted = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.POST_NOTIFICATIONS)
+            == PackageManager.PERMISSION_GRANTED;
+        if (!granted && getActivity() != null) {
+            ActivityCompat.requestPermissions(
+                getActivity(), new String[] { Manifest.permission.POST_NOTIFICATIONS }, 7311);
+        }
+        out.put("granted", granted);
+        call.resolve(out);
+    }
+
+    /**
+     * เปิดหน้าตั้งค่า "ไม่ให้ระบบประหยัดแบตปิดแอปนี้"
+     * จำเป็นกับเครื่อง Xiaomi/MIUI, Oppo, Vivo ที่ฆ่า service เบื้องหลังอย่างดุดัน
+     */
+    @PluginMethod
+    public void openBatterySettings(PluginCall call) {
+        JSObject out = new JSObject();
+        try {
+            Intent intent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+            intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            out.put("opened", true);
+        } catch (Exception err) {
+            try {
+                Intent fallback = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                fallback.setData(Uri.parse("package:" + getContext().getPackageName()));
+                fallback.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(fallback);
+                out.put("opened", true);
+            } catch (Exception ignored) {
+                out.put("opened", false);
+            }
+        }
+        call.resolve(out);
+    }
+
+    private void startFocusService(Intent intent) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                getContext().startForegroundService(intent);
+            } else {
+                getContext().startService(intent);
+            }
+        } catch (Exception ignored) {
+            // ระบบไม่ยอมให้สตาร์ต (เช่น ถูกจำกัดพื้นหลัง) — หน้าเว็บจะรายงานว่ายังไม่ติดอาวุธ
+        }
+    }
+
+    private JSObject autoStateObject() {
+        SharedPreferences p = getContext()
+            .getApplicationContext()
+            .getSharedPreferences(FocusService.PREFS, Context.MODE_PRIVATE);
+        JSObject out = new JSObject();
+        out.put("armed", p.getBoolean("armed", false));
+        out.put("sessionId", p.getString("sessionId", ""));
+        out.put("subjectName", p.getString("subjectName", ""));
+        out.put("requiredMs", p.getLong("requiredMs", 0));
+        out.put("darkAccumMs", p.getLong("darkAccumMs", 0));
+        out.put("counting", p.getLong("darkStartElapsed", -1) >= 0);
+        out.put("lastResult", p.getString("lastResult", ""));
+        out.put("bottlesToday", p.getLong("bottlesToday", 0));
+        boolean notifications = true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notifications = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED;
+        }
+        out.put("notificationsAllowed", notifications);
+        return out;
     }
 
     /* -------------------------------------------------------------- helpers */

@@ -166,6 +166,8 @@ export const api = {
   completeFocus: (payload) => request('POST', '/api/focus/complete', payload),
   cancelFocus: (sessionId, reason) => request('POST', '/api/focus/cancel', { sessionId, reason }),
   activeFocus: () => request('GET', '/api/focus/active'),
+  suggestFocus: () => request('GET', '/api/focus/suggest'),
+  autoFocus: (subjectId) => request('POST', '/api/focus/auto', subjectId ? { subjectId } : {}),
 
   feed: () => request('POST', '/api/pet/feed', {}),
   pat: () => request('POST', '/api/pet/pat', {}),
@@ -199,4 +201,6 @@ export const api = {
   adminRemoveRoster: (id) => request('POST', '/api/admin/roster/remove', { id }),
   adminTimetables: () => request('GET', '/api/admin/timetables'),
   adminSaveTimetable: (classId, timetable) => request('PATCH', `/api/admin/timetables/${classId}`, { timetable }),
+  adminTimetable: (classId) => request('GET', `/api/admin/timetables/${encodeURIComponent(classId)}`),
+  adminMapTimetable: (classId, map) => request('POST', `/api/admin/timetables/${encodeURIComponent(classId)}/map`, { map }),
 };

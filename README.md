@@ -6,6 +6,7 @@
 - **ขวดแยกตามวิชา ไม่รวมกัน** — ขวดคณิตใช้แลกคะแนนคณิตเท่านั้น
 - **ครูเป็นผู้อนุมัติ** การแลกคะแนนทุกครั้ง (นักเรียนแลกเองไม่ได้)
 - **ไม่มี build step ไม่มี dependency** — Node HTTP + SQLite (built-in) + vanilla ESM
+- **โหมดอัตโนมัติ (แอป Android)** — เปิดครั้งเดียว แล้วแค่ปิดจอระหว่างคาบ ระบบเริ่ม/จบรอบให้เองเบื้องหลัง
 
 ---
 
@@ -32,39 +33,56 @@
 ## เริ่มใช้งาน
 
 ```bash
-npm start          # เปิดเซิร์ฟเวอร์ที่ http://localhost:3000
-npm run seed       # สร้างข้อมูลตัวอย่าง (ครั้งแรก)
+npm start                 # เปิดเซิร์ฟเวอร์ที่ http://localhost:3000
+npm run seed              # สร้างห้อง/วิชา/ทะเบียน/ตารางเรียน + บัญชีผู้ดูแลระบบ (รันซ้ำได้)
+npm run seed -- --demo    # เพิ่มบัญชีตัวอย่างไว้ทดลองเล่น (ห้ามใช้กับข้อมูลจริง)
 npm run seed -- --reset   # ล้างฐานข้อมูลแล้วสร้างใหม่
-npm test           # รันเทสต์ทั้งหมด
+npm test                  # รันเทสต์ทั้งหมด
 ```
 
 ต้องใช้ **Node.js 22.5 ขึ้นไป** (ใช้ `node:sqlite` ที่มากับ Node, ไม่ต้องติดตั้งอะไรเพิ่ม)
 
-### บัญชีตัวอย่างจาก `npm run seed`
+### บัญชีผู้ดูแลระบบจาก `npm run seed`
 
-| บทบาท | ชื่อผู้ใช้ | รหัสผ่าน | หมายเหตุ |
-| --- | --- | --- | --- |
-| ผู้ดูแลระบบ | `admin` | `admin12345` | เพิ่มห้อง/วิชา/ครู |
-| ครู | `teacher.pim` | `teacher1234` | คณิตศาสตร์ (0.5 คะแนน/ขวด) |
-| ครู | `teacher.nat` | `teacher1234` | วิทยาศาสตร์ (1 คะแนน/ขวด) |
-| ครู | `teacher.kai` | `teacher1234` | ภาษาอังกฤษ |
-| นักเรียน | `student1` … `student6` | `student1234` | รหัสห้อง `M31-A` |
+`seed` ไม่ได้ฝังรหัสผ่านไว้ในโค้ดอีกแล้ว — ทุกบัญชีที่สร้างใหม่จะได้ **รหัสผ่านสุ่ม** ที่พิมพ์ออกหน้าจอ
+และเขียนลงไฟล์ `data/initial-credentials.txt` (อยู่ใน `.gitignore`) พร้อมตั้งค่า "ต้องเปลี่ยนรหัสเมื่อเข้าครั้งแรก"
 
-> เปลี่ยนรหัสผ่านตัวอย่างก่อนใช้จริงเสมอ
+| บทบาท | ชื่อผู้ใช้ | รหัสผ่าน |
+| --- | --- | --- |
+| ผู้ดูแลระบบ | `admin` | สุ่มตอน seed · ต้องเปลี่ยนทันทีที่เข้าครั้งแรก |
+| ครู / นักเรียน | สร้างจากหน้า **ระบบ** หรือให้นักเรียนสมัครเอง | ครูรีเซ็ตให้ได้ ระบบจะออกรหัสชั่วคราวให้ |
+
+ฐานข้อมูลที่เคยใช้รหัสตัวอย่าง (`admin12345`, `teacher1234`, `student1234`) ให้รันคำสั่งนี้ครั้งเดียว:
+
+```bash
+npm run harden -- --dry-run   # ดูว่าจะเปลี่ยน/ปิดบัญชีอะไรบ้าง
+npm run harden                # สุ่มรหัสใหม่ให้บัญชีที่ยังใช้รหัสตัวอย่าง + ปิดบัญชีเดโม
+```
+
+> นโยบายรหัสผ่าน: 8 ตัวขึ้นไป มีทั้งตัวอักษรและตัวเลข ห้ามเป็นรหัสตัวอย่าง
+> ห้ามมีรหัสประจำตัวของตัวเองอยู่ข้างใน และเปลี่ยนรหัสแล้วเครื่องอื่นหลุดทั้งหมด
 
 ### นักเรียนเข้าสู่ระบบด้วยรหัสประจำตัว
 
 นักเรียนใช้ **รหัสประจำตัว 5 หลัก** ของโรงเรียนเป็นชื่อผู้ใช้ (เช่น `47651`)
-ชื่อ-นามสกุลและห้องถูกดึงจากทะเบียนใน `server/roster.js` โดยอัตโนมัติ — ไม่ต้องกรอกเอง
+ชื่อ-นามสกุลและห้องถูกดึงจาก **ตาราง `roster` ในฐานข้อมูล** โดยอัตโนมัติ — ไม่ต้องกรอกเอง
 
-```js
-// server/roster.js
-{ id: '47651', name: 'วัชรพงศ์ นามแสง' }   // → ห้อง ม.6/13 (M613)
+นำเข้ารายชื่อทั้งห้อง/ทั้งระดับจากไฟล์ที่ฝ่ายทะเบียนให้:
+
+```bash
+npm run import:roster -- รายชื่อ.csv --dry-run   # ตรวจก่อน
+npm run import:roster -- รายชื่อ.csv             # นำเข้าจริง (ห้องที่ยังไม่มีจะถูกสร้างให้)
 ```
 
-- เพิ่มเพื่อนร่วมห้องได้โดยเติมบรรทัดใน `students` (ชื่อต้องตรงกับทะเบียนจริง)
-- รหัสที่ **ไม่อยู่ในทะเบียน** จะสมัครไม่ได้ (ขึ้นเตือนให้ตรวจสอบรหัสกับครู) — ส่วนบัญชีเดิมอย่าง `student1` ยังล็อกอินได้ปกติ
-- ถ้าห้องของนักเรียนใหม่ยังไม่มีในระบบ ระบบจะสร้างห้องให้อัตโนมัติ และ `npm run seed` จะเติมวิชาพื้นฐาน 5 วิชาให้ห้องนั้น
+```csv
+รหัสประจำตัว,ชื่อ-นามสกุล,รหัสห้อง,ชื่อห้อง
+47651,วัชรพงศ์ นามแสง,M613,ม.6/13
+```
+
+- รหัสที่ **ไม่อยู่ในทะเบียน** จะสมัครไม่ได้ (`roster_not_found`)
+- ถ้าตาราง `roster` ยังว่าง ระบบจะใช้ค่าตั้งต้นใน `server/roster.js` เพื่อให้ติดตั้งใหม่ล็อกอินได้ทันที
+- ผู้ดูแลระบบแก้ชื่อ/ย้ายห้องของบัญชีที่สมัครไปแล้วได้จากหน้า **ระบบ → บัญชีผู้ใช้ → แก้ชื่อ/ห้อง**
+- ตอนสมัครต้องติ๊กยอมรับ **ประกาศความเป็นส่วนตัว** ก่อน (PDPA) ระบบบันทึกเวลาที่ให้ความยินยอมไว้
 
 ### ใช้งานบนมือถือในวง LAN เดียวกัน
 
@@ -82,11 +100,20 @@ http://<ไอพีเครื่องที่รันเซิร์ฟเ
 
 ---
 
-### ตารางเรียน
+### ตารางเรียน (เก็บในฐานข้อมูล แยกตามห้อง)
 
-แท็บ "ตารางเรียน" อ่านข้อมูลจาก `public/data/timetable.json` (ไม่ต้องล็อกอินเพิ่ม ไม่ต้องรัน migration)
+แท็บ "ตารางเรียน" ดึงตาราง **ของห้องผู้ใช้เอง** จาก `GET /api/timetable` (ตาราง `timetables` ในฐานข้อมูล)
 แสดงคาบของวันนั้นตามเวลาไทย (`Asia/Bangkok`) ชี้คาบที่กำลังเรียนอยู่ และมีปุ่มสลับวัน จ–ศ
-ถ้าโรงเรียนเปลี่ยนตาราง แก้ไฟล์ JSON แล้วรีสตาร์ท/รีเฟรช (ในแอป Android ต้อง `npx cap sync android` + build ใหม่)
+ห้องที่ยังไม่มีตารางจะขึ้นสถานะว่าง ไม่เห็นตารางของห้องอื่น
+
+```bash
+npm run import:timetable -- --list                              # ดูว่าห้องไหนมีตารางแล้วบ้าง
+npm run import:timetable -- M613 public/data/timetable.json      # นำเข้า/อัปเดตตารางของห้องนั้น
+```
+
+- `public/data/timetable.json` เหลือไว้เป็น **ตัวอย่างรูปแบบไฟล์ + ตารางสำรองในเครื่อง** (ใช้เมื่อต่อเซิร์ฟเวอร์ไม่ได้)
+- ผู้ดูแลระบบแก้ผ่าน API ได้ที่ `PATCH /api/admin/timetables/:classId`
+- ผูกคาบเข้ากับวิชาในระบบได้ (`slots[].subjectId`) เพื่อให้ **โหมดอัตโนมัติ** รู้ว่าคาบนี้คือวิชาอะไร
 
 ---
 
@@ -118,18 +145,27 @@ server/
   lib.js            # http/validation/password/session/rate-limit utilities
   session.js        # cookie session (token เก็บเป็น hash ใน DB)
   game.js           # กติกาเกม: เลเวล, การเสื่อมของสัตว์, กระเป๋า, สตรีค, อันดับ
-  roster.js         # ทะเบียนนักเรียน: รหัสประจำตัว → ชื่อ-นามสกุล + ห้อง
-  routes/           # auth, focus, game, staff (teacher + admin)
+  roster.js         # ทะเบียนนักเรียน: รหัสประจำตัว → ชื่อ-นามสกุล + ห้อง (ตาราง roster)
+  routes/           # auth, focus, game, staff (ครู+แอดมิน), admin (ทะเบียน/ตารางเรียน/บัญชี)
 public/
-  index.html, css/style.css
-  data/timetable.json # ตารางเรียน ม.6/13 (แก้ไฟล์นี้เพื่อเปลี่ยนตาราง)
-  js/app.js         # SPA + โหมดหลับ (visibility/heartbeat/beacon)
+  index.html, privacy.html, css/style.css
+  data/timetable.json # ตัวอย่างรูปแบบตารางเรียน + ตารางสำรองออฟไลน์
+  js/app.js         # SPA + โหมดหลับ (visibility/heartbeat/beacon) + การ์ดโหมดอัตโนมัติ
   js/pet.js         # สัตว์เลี้ยง SVG 6 สายพันธุ์ (ไม่ใช้ไฟล์ภาพ)
+  js/privacy.js     # เนื้อหาประกาศความเป็นส่วนตัว (ใช้ร่วมกับ privacy.html)
   js/api.js, js/ui.js
-  js/native.js      # bridge ไปยัง plugin ScreenState (ใช้เฉพาะในแอป Android)
-scripts/seed.js
-test/api.test.js    # 20 เทสต์ (auth, รหัสประจำตัว, โฟกัส, กันโกง, แลกคะแนน, สัตว์เลี้ยง, แอป Android)
-android/            # โปรเจกต์ Capacitor + plugin ScreenState
+  js/native.js      # bridge ไปยัง plugin ScreenState + โหมดอัตโนมัติ (แอป Android)
+scripts/
+  seed.js           # สร้างห้อง/วิชา/ทะเบียน/ตารางเรียน + บัญชีแอดมิน (รหัสสุ่ม)
+  harden.js         # ปิดบัญชีเดโม + สุ่มรหัสใหม่แทนรหัสตัวอย่าง
+  backup.js / restore.js        # สำรอง/กู้คืนฐานข้อมูล
+  import-roster.js / import-timetable.js
+test/
+  api.test.js       # เทสต์เกมหลัก (auth, รหัสประจำตัว, โฟกัส, กันโกง, แลกคะแนน, สัตว์เลี้ยง, แอป Android)
+  production.test.js # เทสต์งาน production (รหัสผ่าน, CORS, คุกกี้ Secure, ตารางเรียน, ทะเบียน, PDPA)
+deploy/             # systemd / Windows service / Caddy / Cloudflare Tunnel + runbook
+docs/               # เอกสาร PDPA: หนังสือยินยอม, ประกาศความเป็นส่วนตัว, ขั้นตอนลบข้อมูล
+android/            # โปรเจกต์ Capacitor + plugin ScreenState + FocusService (โหมดอัตโนมัติ)
 ```
 
 ---
@@ -144,6 +180,9 @@ android/            # โปรเจกต์ Capacitor + plugin ScreenState
 | `TZ_OFFSET_MINUTES` | `420` | เขตเวลาไทย (+7) ใช้ตัดวันสำหรับสตรีค/โควตารายวัน |
 | `TRUST_PROXY` | ปิด | เปิด (`1`) เมื่ออยู่หลัง reverse proxy ที่ควบคุมได้ (จึงจะเชื่อ `X-Forwarded-For`) |
 | `LOG_REQUESTS` | เปิด | `0` เพื่อปิด log รายคำขอ |
+| `ALLOWED_ORIGINS` | — | โดเมนเพิ่มเติมที่เรียก API ข้ามโดเมนได้ (คั่นด้วย `,`) · ค่าตั้งต้นอนุญาตเฉพาะ origin ของแอป (`https://localhost`) |
+| `BACKUP_DIR` | `backups/` | ที่เก็บไฟล์สำรองของ `npm run backup` |
+| `BACKUP_KEEP_DAYS` | `14` | เก็บไฟล์สำรองย้อนหลังกี่วัน |
 
 ---
 
@@ -151,14 +190,25 @@ android/            # โปรเจกต์ Capacitor + plugin ScreenState
 
 > 📋 รายละเอียดงานที่ต้องทำทั้งหมด (P0/P1/P2 + เกณฑ์ผ่าน + กับดักที่เคยเจอ) อยู่ใน [`PRODUCTION_HANDOFF.md`](PRODUCTION_HANDOFF.md)
 
-1. รันด้วย process manager เช่น `pm2 start server/index.js --name focuspet` หรือ service ของระบบ
-2. วางหลัง reverse proxy (Caddy/Nginx) + **HTTPS** — คุกกี้จะตั้ง `Secure` ให้อัตโนมัติ
-3. สำรอง `data/app.db` (โหมด WAL: สำรองทั้ง `.db`, `-wal`, `-shm`)
-4. เปลี่ยนรหัสผ่านบัญชีตัวอย่าง และสร้างห้อง/วิชาของจริงผ่านหน้า **ระบบ**
-5. เปิด `TRUST_PROXY=1` เมื่ออยู่หลัง proxy เท่านั้น
+> 🚀 ขั้นตอนติดตั้งจริงทีละขั้น (systemd / Windows Task Scheduler / Caddy / Render / Fly.io) อยู่ใน [`deploy/README.md`](deploy/README.md)
 
-สิ่งที่ยังไม่มี (ถ้าจะใช้ทั้งโรงเรียน): การยืนยันตัวตนด้วยอีเมล/OTP, rate limit แบบ distributed (ตอนนี้อยู่ในหน่วยความจำของ process เดียว),
-การส่งออกเกรดเป็นไฟล์, และ audit log แบบเก็บยาว
+```bash
+npm run harden      # ปิดบัญชีเดโม + สุ่มรหัสใหม่แทนรหัสตัวอย่าง
+npm run backup      # สำรองฐานข้อมูล (ตั้ง schedule ให้รันวันละครั้ง)
+npm run restore     # ดูรายการไฟล์สำรอง / กู้คืน (ซ้อมอย่างน้อย 1 ครั้งก่อนใช้จริง)
+```
+
+1. รันเป็น service ที่รีสตาร์ตเอง — `deploy/focuspet.service` (Linux) หรือ `deploy/install-windows-service.ps1` (Windows)
+2. วางหลัง reverse proxy + **HTTPS** (`deploy/Caddyfile`) แล้วค่อยตั้ง `TRUST_PROXY=1` — คุกกี้จะได้ธง `Secure` อัตโนมัติ
+3. ตั้ง backup รายวัน (`deploy/focuspet-backup.timer` หรือ task `FocusPet-Backup`) และทดสอบกู้คืนจริง
+4. สร้างห้อง/วิชา/ครูของจริงผ่านหน้า **ระบบ** แล้วนำเข้าทะเบียนด้วย `npm run import:roster`
+5. แจกเอกสาร PDPA ใน [`docs/`](docs/) (หนังสือยินยอมผู้ปกครอง + ประกาศความเป็นส่วนตัว + วิธีลบข้อมูล)
+
+> ⚠️ **Vercel ใช้เป็น backend ไม่ได้** — serverless ไม่มีดิสก์ถาวร ไฟล์ `data/app.db` จะหายทุก cold start
+> ใช้โฮสต์ที่มีดิสก์ (Render disk / Fly volume / เครื่องของโรงเรียน) เท่านั้น
+
+สิ่งที่ยังไม่มี (ถ้าจะใช้ทั้งโรงเรียน): หน้า "ลืมรหัสผ่าน" ด้วยตัวเอง, rate limit แบบ distributed
+(ตอนนี้อยู่ในหน่วยความจำของ process เดียว), การส่งออกเกรดเป็นไฟล์ และหน้าดู audit log ย้อนหลังแบบเต็ม
 
 ---
 
@@ -188,6 +238,20 @@ adb shell am start -a android.intent.action.VIEW -d "http://localhost:3000/"
 - `USER_PRESENT` ก่อนครบเวลา → `early_wake`; `onPause` ขณะจอยังตื่น (หลัง 700ms) → `app_switch`
 - เบราว์เซอร์เรียกผ่าน `window.Capacitor.Plugins.ScreenState` (`public/js/native.js`), ส่ง `nativeMs` + `clientFault` ไปกับ `complete`
 
+### โหมดอัตโนมัติ / ทำงานเบื้องหลัง (`FocusService.java`)
+
+เปิดจากการ์ด **โหมดอัตโนมัติ** บนหน้าแรกของแอป (ครั้งเดียว แล้วไม่ต้องกด "เริ่ม" อีก)
+
+- เป็น **foreground service** (มีการแจ้งเตือนค้างไว้) จึงนับเวลาและยิง API ต่อได้แม้ปิดจอหรือปิดแอป
+- จอดับ → เรียก `POST /api/focus/auto` ให้เซิร์ฟเวอร์เลือกวิชาจาก **ตารางเรียนของคาบปัจจุบัน** แล้วเริ่มเซสชันให้เอง
+- ครบเวลา → ยิง `complete` พร้อม `nativeMs` ทันที **โดยไม่ต้องเปิดจอ** แล้วแจ้งเตือน "ได้ขวด XP แล้ว 🍼"
+  จากนั้นเริ่มรอบถัดไปต่อเนื่องถ้ายังปิดจออยู่ (หยุดเองเมื่อครบโควตาวันของวิชานั้น)
+- เปิดจอก่อนครบเวลา → `wake` + `complete` ตามกติกาเดิม ขวดแตก
+- ตั้ง alarm (`setAndAllowWhileIdle`) + partial wake lock ไว้กันระบบพักงานตอน Doze
+- เปิดไว้แล้วเครื่องรีสตาร์ต `BootReceiver` จะเปิดโหมดให้ใหม่เอง (เฉพาะเมื่อเคยเปิดไว้)
+- เครื่อง Xiaomi/Oppo/Vivo ต้องตั้ง "ไม่ประหยัดแบตกับแอปนี้" ไม่งั้นระบบอาจฆ่า service กลางคัน
+  (มีปุ่มลัดไปหน้าตั้งค่าในการ์ด)
+
 ### เชื่อมต่อเซิร์ฟเวอร์
 
 WebView ของแอปมี origin เป็น `https://localhost` จึงใช้คุกกี้ข้ามโดเมนไม่ได้ แอปจึงคุยกับเซิร์ฟเวอร์ด้วย
@@ -200,9 +264,22 @@ WebView ของแอปมี origin เป็น `https://localhost` จึ�
 npx cap sync android                 # คัดลอก public/ → android/app/src/main/assets/public
 cd android
 export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"   # ต้องเป็น JDK 21 ของ Android Studio
-export ANDROID_HOME="$LOCALAPPDATA/Android/Sdk"
-./gradlew assembleDebug --console=plain
-# ผลลัพธ์: android/app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleRelease --console=plain
+# ผลลัพธ์: android/app/build/outputs/apk/release/app-release.apk
+```
+
+- `android/local.properties` ต้องมี `sdk.dir` ชี้ไปที่ Android SDK (ไฟล์นี้อยู่ใน `.gitignore`)
+- การเซ็นอ่านค่าจาก `android/keystore.properties` (ดูตัวอย่างใน `keystore.properties.example`)
+  ตัว keystore จริงเก็บไว้ **นอก repo** — หายแล้วอัปเดตแอปทับเวอร์ชันเดิมไม่ได้อีก ต้องสำรองไว้
+- `assembleDebug` ยังใช้ได้เหมือนเดิม และติดตั้งคู่กับ release ได้เพราะ debug มี `applicationIdSuffix = .debug`
+
+ตรวจก่อนแจก:
+
+```bash
+"$ANDROID_HOME/build-tools/36.1.0/apksigner.bat" verify --verbose app/build/outputs/apk/release/app-release.apk
+# ต้องได้ Verified using v1/v2/v3 scheme: true
+adb install -r app/build/outputs/apk/release/app-release.apk
+adb shell dumpsys package com.focuspet.app | grep pkgFlags    # ต้องไม่มี DEBUGGABLE
 ```
 
 ### ติดตั้งลงเครื่อง (MIUI/Xiaomi)
@@ -225,4 +302,4 @@ adb shell am start -n com.focuspet.app/.MainActivity
 ```
 
 **ข้อจำกัด:** `nativeMs`/`clientFault` ยังเป็นค่าที่เครื่องรายงาน (แอปที่ถูกแก้ก็ปลอมได้) ด่านจริงจึงยังเป็นการอนุมัติของครู
-และ plugin ไม่ได้เป็น foreground service ระบบอาจ freeze แอปตอนจอดับ — แก้ด้วยการ persist สถานะและกู้เซสชันตอนเปิดแอปใหม่
+เซิร์ฟเวอร์ยังตรวจซ้ำเสมอด้วย `min(ช่วงเวลาที่เซิร์ฟเวอร์วัดได้, nativeMs + 12 วินาที)` จึงโกงด้วยการส่งค่าสูงเกินจริงไม่ได้

@@ -25,8 +25,9 @@ WORKDIR /app
 
 # ---- ชั้น dependency แยกจากชั้นโค้ด เพื่อให้ cache ทำงาน -------------------
 # โปรเจกต์นี้ไม่มี dependency ฝั่งเซิร์ฟเวอร์เลย (node:http + node:sqlite ล้วน)
-# ที่อยู่ใน package.json คือของ Capacitor ซึ่งใช้เฉพาะตอน build แอป Android
-# จึงใช้ --omit=dev และยอมให้ไม่มี node_modules ก็ได้
+# แพ็กเกจที่อยู่ใน package.json ทั้งหมดเป็นของ Capacitor ซึ่งใช้เฉพาะตอน build แอป Android
+# --omit=dev ตัด @capacitor/cli ออก ส่วนที่เหลือถูกติดตั้งแต่ไม่ถูกเรียกใช้ตอนรันเซิร์ฟเวอร์
+# --ignore-scripts กัน postinstall ของแพ็กเกจเหล่านั้นไม่ให้ไปแตะโฟลเดอร์ android/ (ซึ่งไม่ได้ copy มา)
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 

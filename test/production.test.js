@@ -562,3 +562,276 @@ describe('แก้ชื่อ/ห้องของบัญชีที่ส
     assert.equal((await teacher.patch(`/api/admin/users/${victim}`, { displayName: 'แก้มั่ว' })).status, 403);
   });
 });
+
+/* ------------------------------------------- โหมดอัตโนมัติ (auto mode) */
+
+/**
+ * เวลาในเทสต์ชุดนี้ต้องคิดเป็น "เวลาโรงเรียน" (TZ_OFFSET_MINUTES = 420)
+ * Date.UTC(2027, 0, 4, 3, 30) + 7 ชม. = จันทร์ 4 ม.ค. 2027 เวลา 10:30 → อยู่ในคาบ 3 (10:20–11:10)
+ */
+const MONDAY_IN_PERIOD_3 = Date.UTC(2027, 0, 4, 3, 30);
+
+/** ตารางเรียนตัวอย่าง: คาบ 1 = ว30101, คาบ 3 = ค33202 (ผูกกับ subjectId ที่ส่งมา) */
+function autoTimetable(subjectId) {
+  return {
+    school: 'โรงเรียนทดสอบ',
+    klass: 'ห้องอัตโนมัติ',
+    periods: [
+      { no: 1, start: '08:30', end: '09:20' },
+      { no: 3, start: '10:20', end: '11:10' },
+    ],
+    days: [
+      {
+        day: 1,
+        name: 'จันทร์',
+        short: 'จ',
+        slots: {
+          1: { code: 'ว30101', detail: 'อัจจรา' },
+          3: { code: 'ค33202', detail: 'สุภัทรา', subjectId },
+        },
+      },
+    ],
+  };
+}
+
+function makeClass(code, name) {
+  return Number(
+    app.db.prepare('INSERT INTO classes (name, code, created_at) VALUES (?, ?, ?)').run(name, code, clock)
+      .lastInsertRowid,
+  );
+}
+
+function makeSubject(classId, name, { dailyCap = 8, focusSeconds = 600 } = {}) {
+  return Number(
+    app.db
+      .prepare(
+        `INSERT INTO subjects (class_id, name, teacher_id, points_per_bottle, min_bottles, focus_seconds, daily_cap, active, created_at)
+         VALUES (?, ?, NULL, 1, 1, ?, ?, 1, ?)`,
+      )
+      .run(classId, name, focusSeconds, dailyCap, clock).lastInsertRowid,
+  );
+}
+
+describe('โหมดอัตโนมัติ: แนะนำวิชาและเริ่มเซสชันเอง', () => {
+  test('suggest ใช้วิชาจากตารางเรียนเมื่ออยู่ในคาบ', async () => {
+    clock = MONDAY_IN_PERIOD_3;
+    const classId = makeClass('TEST-AUTO1', 'ห้องอัตโนมัติ 1');
+    const social = makeSubject(classId, 'สังคมศึกษา'); // id น้อยกว่า = ตัวที่ fallback "first" จะเลือก
+    const math = makeSubject(classId, 'คณิตศาสตร์');
+
+    const admin = await adminClient();
+    const saved = await admin.patch(`/api/admin/timetables/${classId}`, { timetable: autoTimetable(math) });
+    assert.equal(saved.status, 200, JSON.stringify(saved.data));
+
+    const student = await registerStudent('autoTT', 'TEST-AUTO1');
+    const res = await student.get('/api/focus/suggest');
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    assert.equal(res.data.source, 'timetable');
+    assert.equal(res.data.subjectId, math, 'ต้องมาจากตาราง ไม่ใช่วิชาแรกของห้อง');
+    assert.notEqual(res.data.subjectId, social);
+    assert.equal(res.data.subjectName, 'คณิตศาสตร์');
+    assert.equal(res.data.inClass, true);
+    assert.equal(res.data.period.no, 3);
+    assert.equal(res.data.period.start, '10:20');
+    assert.equal(res.data.period.code, 'ค33202');
+    assert.equal(res.data.dailyCapLeft, 8);
+    assert.equal(res.data.focusSeconds, 600);
+    assert.equal(res.data.reason, null);
+  });
+
+  test('ห้องที่ไม่มีตารางเรียน: ถอยไป recent แล้วค่อย first และ inClass = false', async () => {
+    clock = MONDAY_IN_PERIOD_3;
+    const classId = makeClass('TEST-AUTO2', 'ห้องอัตโนมัติ 2');
+    const first = makeSubject(classId, 'ก วิชาแรก');
+    const second = makeSubject(classId, 'ข วิชาสอง');
+    const student = await registerStudent('autoFall', 'TEST-AUTO2');
+
+    const fresh = await student.get('/api/focus/suggest');
+    assert.equal(fresh.status, 200, JSON.stringify(fresh.data));
+    assert.equal(fresh.data.source, 'first');
+    assert.equal(fresh.data.subjectId, first);
+    assert.equal(fresh.data.inClass, false);
+    assert.equal(fresh.data.period, null);
+
+    const started = await student.post('/api/focus/start', { subjectId: second });
+    assert.equal(started.status, 200, JSON.stringify(started.data));
+    await student.post('/api/focus/cancel', { sessionId: started.data.session.id, reason: 'ทดสอบ' });
+
+    const again = await student.get('/api/focus/suggest');
+    assert.equal(again.data.source, 'recent');
+    assert.equal(again.data.subjectId, second, 'วิชาที่เพิ่งเริ่มล่าสุดต้องถูกเลือกก่อนวิชาแรก');
+    assert.equal(again.data.inClass, false);
+  });
+
+  test('POST /api/focus/auto เริ่มเซสชันจริง และเรียกซ้ำยกเลิกของเดิมเหมือน /start', async () => {
+    clock = MONDAY_IN_PERIOD_3;
+    const classId = makeClass('TEST-AUTO3', 'ห้องอัตโนมัติ 3');
+    const subjectId = makeSubject(classId, 'ฟิสิกส์');
+    const student = await registerStudent('autoRun', 'TEST-AUTO3');
+    const userId = app.db.prepare('SELECT id FROM users WHERE username = ?').get('autorun').id;
+
+    const first = await student.post('/api/focus/auto', {});
+    assert.equal(first.status, 200, JSON.stringify(first.data));
+    assert.equal(first.data.source, 'first');
+    assert.equal(first.data.inClass, false);
+    assert.equal(first.data.session.subjectId, subjectId);
+    assert.equal(first.data.session.requiredSeconds, 600);
+    assert.equal(first.data.dailyCap, 8);
+    assert.equal(first.data.bottlesTodayForSubject, 0);
+
+    const running = app.db.prepare(`SELECT * FROM focus_sessions WHERE user_id = ? AND state = 'running'`).all(userId);
+    assert.equal(running.length, 1);
+    assert.equal(running[0].id, first.data.session.id);
+    assert.equal(running[0].subject_id, subjectId);
+
+    clock += 1_000;
+    const second = await student.post('/api/focus/auto', { subjectId });
+    assert.equal(second.status, 200, JSON.stringify(second.data));
+    assert.equal(second.data.source, 'body');
+    assert.notEqual(second.data.session.id, first.data.session.id);
+
+    const old = app.db.prepare('SELECT state, fail_reason FROM focus_sessions WHERE id = ?').get(first.data.session.id);
+    assert.equal(old.state, 'cancelled');
+    assert.equal(old.fail_reason, 'restarted');
+    assert.equal(
+      app.db.prepare(`SELECT COUNT(*) AS n FROM focus_sessions WHERE user_id = ? AND state = 'running'`).get(userId).n,
+      1,
+      'ต้องเหลือเซสชันที่กำลังวิ่งแค่หนึ่งอัน',
+    );
+  });
+
+  test('auto คืน 429 daily_cap_reached เมื่อโควตาของวันนี้หมด', async () => {
+    clock = MONDAY_IN_PERIOD_3;
+    const classId = makeClass('TEST-AUTO4', 'ห้องอัตโนมัติ 4');
+    makeSubject(classId, 'เคมี', { dailyCap: 2 });
+    const student = await registerStudent('autoCap', 'TEST-AUTO4');
+
+    for (let i = 0; i < 2; i++) {
+      const start = await student.post('/api/focus/auto', {});
+      assert.equal(start.status, 200, JSON.stringify(start.data));
+      clock += 600_000;
+      const done = await student.post('/api/focus/complete', { sessionId: start.data.session.id, hiddenMs: 600_000 });
+      assert.equal(done.data.ok, true, JSON.stringify(done.data));
+    }
+
+    const blocked = await student.post('/api/focus/auto', {});
+    assert.equal(blocked.status, 429, JSON.stringify(blocked.data));
+    assert.equal(blocked.data.error.code, 'daily_cap_reached');
+
+    const suggest = await student.get('/api/focus/suggest');
+    assert.equal(suggest.data.source, 'none');
+    assert.equal(suggest.data.reason, 'daily_cap_reached');
+    assert.equal(suggest.data.subjectId, null);
+    assert.equal(suggest.data.subjectName, null);
+    assert.equal(suggest.data.dailyCapLeft, 0);
+  });
+});
+
+describe('จับคู่ตารางเรียนกับวิชาในระบบ (แอดมิน)', () => {
+  test('ตารางที่ชี้ไปวิชาของห้องอื่นถูกปฏิเสธด้วย subject_not_in_class', async () => {
+    clock = MONDAY_IN_PERIOD_3;
+    const classId = makeClass('TEST-AUTO5', 'ห้องอัตโนมัติ 5');
+    const mine = makeSubject(classId, 'ชีววิทยา');
+    const otherClassId = makeClass('TEST-AUTO5B', 'ห้องอัตโนมัติ 5ข');
+    const theirs = makeSubject(otherClassId, 'ดาราศาสตร์');
+
+    const admin = await adminClient();
+    const rejected = await admin.patch(`/api/admin/timetables/${classId}`, { timetable: autoTimetable(theirs) });
+    assert.equal(rejected.status, 400, JSON.stringify(rejected.data));
+    assert.equal(rejected.data.error.code, 'subject_not_in_class');
+
+    const ok = await admin.patch(`/api/admin/timetables/${classId}`, { timetable: autoTimetable(mine) });
+    assert.equal(ok.status, 200, JSON.stringify(ok.data));
+  });
+
+  test('map ผูก subjectId ให้ทุกคาบที่รหัสวิชาตรงกัน และรายงานรหัสที่ไม่พบ', async () => {
+    clock = MONDAY_IN_PERIOD_3;
+    const classId = makeClass('TEST-AUTO6', 'ห้องอัตโนมัติ 6');
+    const science = makeSubject(classId, 'วิทยาศาสตร์');
+    const math = makeSubject(classId, 'คณิต');
+    const admin = await adminClient();
+    assert.equal(
+      (await admin.patch(`/api/admin/timetables/${classId}`, { timetable: autoTimetable(null) })).status,
+      200,
+    );
+
+    const before = await admin.get(`/api/admin/timetables/${classId}`);
+    assert.equal(before.status, 200, JSON.stringify(before.data));
+    assert.equal(before.data.classCode, 'TEST-AUTO6');
+    assert.deepEqual(
+      before.data.codes.map((c) => [c.code, c.slots, c.subjectId]).sort(),
+      [
+        ['ค33202', 1, null],
+        ['ว30101', 1, null],
+      ].sort(),
+    );
+    assert.deepEqual(before.data.subjects, [
+      { id: science, name: 'วิทยาศาสตร์' },
+      { id: math, name: 'คณิต' },
+    ]);
+
+    const mapped = await admin.post(`/api/admin/timetables/${classId}/map`, {
+      map: { 'ค33202': math, 'ว30101': science, 'ไม่มีจริง': science },
+    });
+    assert.equal(mapped.status, 200, JSON.stringify(mapped.data));
+    assert.equal(mapped.data.updated, 2);
+    assert.deepEqual(mapped.data.unmatched, ['ไม่มีจริง']);
+
+    const after = await admin.get(`/api/admin/timetables/${classId}`);
+    assert.equal(after.data.timetable.days[0].slots['3'].subjectId, math);
+    assert.equal(after.data.timetable.days[0].slots['1'].subjectId, science);
+    assert.equal(after.data.codes.find((c) => c.code === 'ค33202').subjectId, math);
+
+    const student = await registerStudent('autoMap', 'TEST-AUTO6');
+    const suggest = await student.get('/api/focus/suggest');
+    assert.equal(suggest.data.source, 'timetable');
+    assert.equal(suggest.data.subjectId, math);
+
+    // ส่งค่า null = ล้างการจับคู่ แต่ยังนับว่าอยู่ในคาบเรียน
+    const cleared = await admin.post(`/api/admin/timetables/${classId}/map`, { map: { 'ค33202': null } });
+    assert.equal(cleared.status, 200, JSON.stringify(cleared.data));
+    assert.equal(cleared.data.updated, 1);
+    const again = await admin.get(`/api/admin/timetables/${classId}`);
+    assert.equal(again.data.timetable.days[0].slots['3'].subjectId, undefined);
+
+    const fallback = await student.get('/api/focus/suggest');
+    assert.equal(fallback.data.inClass, true);
+    assert.equal(fallback.data.period.no, 3);
+    assert.equal(fallback.data.source, 'first');
+    assert.equal(fallback.data.subjectId, science);
+  });
+
+  test('map ปฏิเสธวิชาของห้องอื่น และ 404 เมื่อห้องยังไม่มีตาราง', async () => {
+    clock = MONDAY_IN_PERIOD_3;
+    const classId = makeClass('TEST-AUTO7', 'ห้องอัตโนมัติ 7');
+    const emptyClassId = makeClass('TEST-AUTO7B', 'ห้องอัตโนมัติ 7ข');
+    const foreign = makeSubject(emptyClassId, 'วิชาห้องอื่น');
+    const admin = await adminClient();
+    assert.equal(
+      (await admin.patch(`/api/admin/timetables/${classId}`, { timetable: autoTimetable(null) })).status,
+      200,
+    );
+
+    const wrong = await admin.post(`/api/admin/timetables/${classId}/map`, { map: { 'ค33202': foreign } });
+    assert.equal(wrong.status, 400, JSON.stringify(wrong.data));
+    assert.equal(wrong.data.error.code, 'subject_not_in_class');
+
+    const noTimetable = await admin.post(`/api/admin/timetables/${emptyClassId}/map`, { map: { 'ค33202': foreign } });
+    assert.equal(noTimetable.status, 404);
+
+    const ghost = await admin.get('/api/admin/timetables/99999');
+    assert.equal(ghost.status, 404);
+  });
+
+  test('เส้นทางตารางเรียนใหม่เรียกได้เฉพาะแอดมิน (นักเรียนและครูได้ 403)', async () => {
+    clock = MONDAY_IN_PERIOD_3;
+    const student = await registerStudent('autoGuard', 'TEST-AUTO1');
+    const teacher = client();
+    assert.equal((await teacher.post('/api/auth/login', { username: 'teacher1', password: 'teacher1234' })).status, 200);
+
+    for (const c of [student, teacher]) {
+      assert.equal((await c.get('/api/admin/timetables/1')).status, 403);
+      assert.equal((await c.post('/api/admin/timetables/1/map', { map: { 'ว30101': 1 } })).status, 403);
+    }
+  });
+});

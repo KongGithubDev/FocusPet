@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { bad, conflict, notFound, forbidden, int, str, oneOf, tooMany } from '../lib.js';
+import { HttpError, bad, conflict, notFound, forbidden, int, str, oneOf, tooMany } from '../lib.js';
 import { RULES, loadPet, walletRows, streakFor, sessionsToday } from '../game.js';
-import { dayKey } from '../db.js';
+import { dayKey, TZ_OFFSET_MINUTES } from '../db.js';
 
 function loadOwnedSession(ctx, sessionId) {
   const id = str(sessionId, { field: 'รหัสเซสชัน', min: 8, max: 64 });
@@ -30,12 +30,183 @@ function sessionView(row) {
   };
 }
 
+/* ------------------------------------------------- เริ่มเซสชัน (ใช้ร่วมกัน) */
+
+/**
+ * เริ่มเซสชันโฟกัสหลังจาก "รู้วิชาแล้ว"
+ * ใช้ร่วมกันระหว่าง POST /api/focus/start (นักเรียนกดเลือกวิชาเอง)
+ * และ POST /api/focus/auto (โหมดอัตโนมัติ — เซิร์ฟเวอร์เลือกวิชาให้)
+ */
+export function startSession(ctx, subject) {
+  const { db, now } = ctx;
+  const user = ctx.requireStudent();
+
+  const doneToday = db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM focus_sessions
+        WHERE user_id = ? AND subject_id = ? AND state = 'completed'
+          AND ended_at >= ?`,
+    )
+    .get(user.id, subject.id, ctx.startOfToday);
+  if (doneToday.n >= subject.daily_cap) {
+    throw tooMany(`วันนี้เก็บขวดของวิชา${subject.name}ครบ ${subject.daily_cap} ขวดแล้ว พรุ่งนี้มาต่อนะ`, 600);
+  }
+
+  const existing = db
+    .prepare(`SELECT * FROM focus_sessions WHERE user_id = ? AND state = 'running'`)
+    .get(user.id);
+  if (existing) {
+    db.prepare(
+      `UPDATE focus_sessions SET state = 'cancelled', ended_at = ?, fail_reason = 'restarted' WHERE id = ?`,
+    ).run(now, existing.id);
+  }
+
+  const id = randomUUID();
+  const required = subject.focus_seconds;
+  db.prepare(
+    `INSERT INTO focus_sessions (id, user_id, subject_id, state, started_at, last_beat_at, required_seconds, ip, ua)
+     VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?)`,
+  ).run(id, user.id, subject.id, now, now, required, ctx.ip, (ctx.req.headers['user-agent'] ?? '').slice(0, 200));
+
+  return {
+    session: {
+      id,
+      subjectId: subject.id,
+      subjectName: subject.name,
+      requiredSeconds: required,
+      startedAt: now,
+    },
+    bottlesTodayForSubject: doneToday.n,
+    dailyCap: subject.daily_cap,
+  };
+}
+
+/* ------------------------------------------- โหมดอัตโนมัติ: เลือกวิชาให้เอง */
+
+/** แปลง "HH:MM" เป็นจำนวนนาทีนับจากเที่ยงคืน (คืน null เมื่อรูปแบบไม่ถูกต้อง) */
+function minutesOfDay(hhmm) {
+  const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(hhmm ?? ''));
+  return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+}
+
+/**
+ * เวลา "ตามเวลาโรงเรียน" — คิดจาก TZ_OFFSET_MINUTES เสมอ
+ * ห้ามใช้ timezone ของเครื่องเซิร์ฟเวอร์ เพราะเซิร์ฟเวอร์อาจรันที่ UTC
+ */
+function schoolClock(now) {
+  const shifted = new Date(now + TZ_OFFSET_MINUTES * 60_000);
+  return { weekday: shifted.getUTCDay(), minutes: shifted.getUTCHours() * 60 + shifted.getUTCMinutes() };
+}
+
+/** คาบที่กำลังเรียนอยู่ของห้องนี้ + ช่องวิชาในคาบนั้น (null = ไม่มีตาราง หรือยังไม่เข้าคาบ) */
+function currentPeriod(ctx, classId) {
+  const row = ctx.db.prepare('SELECT data FROM timetables WHERE class_id = ?').get(classId);
+  if (!row) return null;
+  let data;
+  try {
+    data = JSON.parse(row.data);
+  } catch {
+    return null;
+  }
+  const { weekday, minutes } = schoolClock(ctx.now);
+  const periods = Array.isArray(data?.periods) ? data.periods : [];
+  const period = periods.find((p) => {
+    const start = minutesOfDay(p?.start);
+    const end = minutesOfDay(p?.end);
+    return start !== null && end !== null && minutes >= start && minutes < end;
+  });
+  if (!period) return null;
+  const day = (Array.isArray(data?.days) ? data.days : []).find((d) => Number(d?.day) === weekday);
+  const slot = day?.slots?.[String(period.no)] ?? null;
+  return {
+    view: { no: period.no, start: period.start, end: period.end, code: slot?.code ?? null },
+    slot,
+  };
+}
+
+/** จำนวนขวดของวิชานี้ที่เก็บได้แล้ววันนี้ (ใช้เทียบกับ daily_cap) */
+function completedToday(ctx, userId, subjectId) {
+  return ctx.db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM focus_sessions
+        WHERE user_id = ? AND subject_id = ? AND state = 'completed' AND ended_at >= ?`,
+    )
+    .get(userId, subjectId, ctx.startOfToday).n;
+}
+
+/** วิชาในห้องที่นักเรียน "เพิ่งทำเสร็จหรือเพิ่งเริ่ม" ล่าสุด และยังมีโควตาเหลือ */
+function recentSubject(ctx, userId, byId, roomLeft) {
+  const rows = ctx.db
+    .prepare(
+      `SELECT subject_id FROM focus_sessions
+        WHERE user_id = ?
+        ORDER BY MAX(started_at, COALESCE(ended_at, started_at)) DESC, started_at DESC
+        LIMIT 200`,
+    )
+    .all(userId);
+  for (const row of rows) {
+    const subject = byId.get(row.subject_id);
+    if (subject && roomLeft(subject) > 0) return subject;
+  }
+  return null;
+}
+
+/**
+ * เลือกวิชาที่โหมดอัตโนมัติควรใช้ "ตอนนี้"
+ * ลำดับ: body (ถ้าส่งมาและเป็นวิชาของห้องตัวเอง) → timetable → recent → first
+ * ทุกชั้นต้องยังมีโควตาขวดของวันนี้เหลือ ถ้าไม่เหลือจะข้ามไปชั้นถัดไป
+ */
+function resolveAutoSubject(ctx, user, bodySubjectId = null) {
+  const subjects = ctx.db
+    .prepare('SELECT * FROM subjects WHERE class_id = ? AND active = 1 ORDER BY id')
+    .all(user.classId);
+  const byId = new Map(subjects.map((s) => [s.id, s]));
+  const roomLeft = (subject) => subject.daily_cap - completedToday(ctx, user.id, subject.id);
+  const pick = (subject, source) => {
+    if (!subject) return null;
+    const capLeft = roomLeft(subject);
+    return capLeft > 0 ? { subject, source, capLeft } : null;
+  };
+
+  const current = currentPeriod(ctx, user.classId);
+  // อยู่ในคาบเรียนถือเป็น "inClass" เสมอ แม้คาบนั้นจะยังไม่ผูกกับวิชาในระบบ
+  const base = { inClass: Boolean(current), period: current?.view ?? null };
+
+  if (!subjects.length) return { ...base, subject: null, source: 'none', reason: 'no_subjects', dailyCapLeft: 0 };
+
+  const found =
+    (bodySubjectId ? pick(byId.get(bodySubjectId), 'body') : null) ??
+    (current?.slot?.subjectId ? pick(byId.get(current.slot.subjectId), 'timetable') : null) ??
+    pick(recentSubject(ctx, user.id, byId, roomLeft), 'recent') ??
+    pick(
+      subjects.find((s) => roomLeft(s) > 0),
+      'first',
+    );
+
+  if (!found) return { ...base, subject: null, source: 'none', reason: 'daily_cap_reached', dailyCapLeft: 0 };
+  return { ...base, subject: found.subject, source: found.source, reason: null, dailyCapLeft: found.capLeft };
+}
+
+/** รูปร่างคำตอบของ GET /api/focus/suggest (คีย์ครบทุกครั้งเพื่อให้แอป Android อ่านง่าย) */
+function suggestView(resolved) {
+  return {
+    subjectId: resolved.subject?.id ?? null,
+    subjectName: resolved.subject?.name ?? null,
+    source: resolved.source,
+    period: resolved.period,
+    dailyCapLeft: resolved.dailyCapLeft,
+    focusSeconds: resolved.subject?.focus_seconds ?? null,
+    inClass: resolved.inClass,
+    reason: resolved.reason,
+  };
+}
+
 export default [
   [
     'POST',
     '/api/focus/start',
     async (ctx) => {
-      const { db, now } = ctx;
+      const { db } = ctx;
       const user = ctx.requireStudent();
       ctx.limiter.check(`focus:start:${user.id}`, 30, 3600_000);
 
@@ -46,43 +217,52 @@ export default [
         .get(subjectId, user.classId);
       if (!subject) throw notFound('ไม่พบวิชานี้ในห้องเรียนของคุณ');
 
-      const doneToday = db
-        .prepare(
-          `SELECT COUNT(*) AS n FROM focus_sessions
-            WHERE user_id = ? AND subject_id = ? AND state = 'completed'
-              AND ended_at >= ?`,
-        )
-        .get(user.id, subject.id, ctx.startOfToday);
-      if (doneToday.n >= subject.daily_cap) {
-        throw tooMany(`วันนี้เก็บขวดของวิชา${subject.name}ครบ ${subject.daily_cap} ขวดแล้ว พรุ่งนี้มาต่อนะ`, 600);
-      }
+      return startSession(ctx, subject);
+    },
+  ],
 
-      const existing = db
-        .prepare(`SELECT * FROM focus_sessions WHERE user_id = ? AND state = 'running'`)
-        .get(user.id);
-      if (existing) {
-        db.prepare(
-          `UPDATE focus_sessions SET state = 'cancelled', ended_at = ?, fail_reason = 'restarted' WHERE id = ?`,
-        ).run(now, existing.id);
-      }
+  [
+    'GET',
+    '/api/focus/suggest',
+    async (ctx) => {
+      // บอกว่า "ถ้าปิดจอตอนนี้จะเก็บขวดให้วิชาอะไร" โดยยังไม่เริ่มเซสชัน
+      const user = ctx.requireStudent();
+      if (!user.classId) throw bad('บัญชีนี้ยังไม่ถูกจัดเข้าห้องเรียน', 'no_class');
+      return suggestView(resolveAutoSubject(ctx, user));
+    },
+  ],
 
-      const id = randomUUID();
-      const required = subject.focus_seconds;
-      db.prepare(
-        `INSERT INTO focus_sessions (id, user_id, subject_id, state, started_at, last_beat_at, required_seconds, ip, ua)
-         VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?)`,
-      ).run(id, user.id, subject.id, now, now, required, ctx.ip, (ctx.req.headers['user-agent'] ?? '').slice(0, 200));
+  [
+    'POST',
+    '/api/focus/auto',
+    async (ctx) => {
+      // โหมดอัตโนมัติ: แอปบนมือถือยิงครั้งเดียวตอนจอดับ เซิร์ฟเวอร์เลือกวิชาให้เอง
+      const user = ctx.requireStudent();
+      // ใช้โควตาเดียวกับ /api/focus/start (30 ครั้ง/ชม.) กันแอปที่วนยิงถี่เกินไป
+      ctx.limiter.check(`focus:start:${user.id}`, 30, 3600_000);
+      if (!user.classId) throw bad('บัญชีนี้ยังไม่ถูกจัดเข้าห้องเรียน', 'no_class');
+
+      const wanted =
+        ctx.body.subjectId === undefined || ctx.body.subjectId === null
+          ? null
+          : int(ctx.body.subjectId, { field: 'วิชา', min: 1 });
+
+      const resolved = resolveAutoSubject(ctx, user, wanted);
+      if (!resolved.subject) {
+        if (resolved.reason === 'no_subjects') {
+          throw new HttpError(404, 'no_subjects', 'ห้องเรียนของคุณยังไม่มีวิชาที่เปิดให้เก็บขวด');
+        }
+        throw Object.assign(
+          new HttpError(429, 'daily_cap_reached', 'วันนี้เก็บขวดครบโควตาทุกวิชาแล้ว พรุ่งนี้มาต่อนะ'),
+          { retryAfter: 600 },
+        );
+      }
 
       return {
-        session: {
-          id,
-          subjectId: subject.id,
-          subjectName: subject.name,
-          requiredSeconds: required,
-          startedAt: now,
-        },
-        bottlesTodayForSubject: doneToday.n,
-        dailyCap: subject.daily_cap,
+        ...startSession(ctx, resolved.subject),
+        source: resolved.source,
+        inClass: resolved.inClass,
+        period: resolved.period,
       };
     },
   ],

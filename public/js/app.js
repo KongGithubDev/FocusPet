@@ -490,16 +490,119 @@ function shell(content, activeTab) {
     </nav>`;
 }
 
+/* --------------------------------------------------- โหมดอัตโนมัติ (Android) */
+
+// โทเคนถูกเก็บโดย public/js/api.js (endpoint.setToken) — service ฝั่ง Android ต้องใช้ค่าเดียวกัน
+const TOKEN_KEY = 'focuspet.token';
+
+function storedToken() {
+  try {
+    return localStorage.getItem(TOKEN_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * การ์ด "โหมดอัตโนมัติ" บนหน้าแรก — แสดงเฉพาะในแอป Android ที่มี service นี้
+ * เปิดแล้วระบบจะเริ่มนับเองทุกครั้งที่ปิดจอ ไม่ต้องกดเริ่ม และนับต่อแม้ปิดแอป
+ */
+function autoCard(auto, me) {
+  if (!screenState.autoAvailable()) return '';
+  const armed = Boolean(auto?.armed);
+  const minutes = Math.round((me.rules.focusSeconds ?? 600) / 60);
+
+  if (!armed) {
+    return `<div class="card auto-card">
+      <div class="card-title"><h2>โหมดอัตโนมัติ</h2><span class="sub">แนะนำ</span></div>
+      <p class="muted">เปิดครั้งเดียว แล้ว <strong>ไม่ต้องกดเริ่มอีกเลย</strong> —
+        แค่ปิดหน้าจอระหว่างคาบเรียน ระบบจะเริ่มนับ ${minutes} นาทีให้เอง
+        ทำงานต่อแม้ปิดแอปหรือปิดจอ และเลือกวิชาจากตารางเรียนให้อัตโนมัติ</p>
+      ${auto?.lastResult ? `<p class="muted small">ล่าสุด: ${esc(auto.lastResult)}</p>` : ''}
+      <button class="btn btn-primary btn-block" data-action="auto-on">⚡ เปิดโหมดอัตโนมัติ</button>
+    </div>`;
+  }
+
+  const counting = Boolean(auto?.counting);
+  const required = Number(auto?.requiredMs ?? 0);
+  const dark = Number(auto?.darkAccumMs ?? 0);
+  const leftMinutes = required > 0 ? Math.max(0, Math.ceil((required - dark) / 60_000)) : minutes;
+
+  return `<div class="card auto-card armed">
+    <div class="card-title"><h2>โหมดอัตโนมัติ</h2><span class="sub">กำลังทำงาน</span></div>
+    <p class="muted">${
+      auto?.sessionId
+        ? counting
+          ? `กำลังนับอยู่${auto.subjectName ? ` · วิชา${esc(auto.subjectName)}` : ''} — ปิดจอต่ออีกประมาณ ${leftMinutes} นาที`
+          : `มีรอบค้างอยู่${auto.subjectName ? ` · วิชา${esc(auto.subjectName)}` : ''} — ปิดจอเพื่อนับต่อ`
+        : `ปิดหน้าจอได้เลย ระบบจะเริ่มนับให้เอง (${minutes} นาที = 1 ขวด)`
+    }</p>
+    ${auto?.lastResult ? `<p class="muted small">ล่าสุด: ${esc(auto.lastResult)}</p>` : ''}
+    ${
+      auto?.notificationsAllowed === false
+        ? `<p class="muted small">ยังไม่ได้อนุญาตการแจ้งเตือน จะไม่เห็นข้อความตอนได้ขวด
+            <button class="link-btn" data-action="auto-notify">อนุญาต</button></p>`
+        : ''
+    }
+    <div class="pet-actions">
+      <button class="btn btn-ghost" data-action="auto-battery">🔋 ตั้งค่าแบตเตอรี่</button>
+      <button class="btn btn-ghost" data-action="auto-off">ปิดโหมดอัตโนมัติ</button>
+    </div>
+  </div>`;
+}
+
+async function enableAutoMode() {
+  const token = storedToken();
+  if (!endpoint.base || !token) {
+    toast('ต้องต่อเซิร์ฟเวอร์และเข้าสู่ระบบก่อน', 'error');
+    return;
+  }
+  await screenState.requestNotificationPermission();
+  const res = await screenState.arm({ baseUrl: endpoint.base, token });
+  if (!res?.armed) {
+    toast('เปิดโหมดอัตโนมัติไม่สำเร็จ ลองเปิดแอปใหม่อีกครั้ง', 'error');
+    return;
+  }
+  state.auto = res;
+  vibrate(20);
+  toast('เปิดโหมดอัตโนมัติแล้ว ปิดจอได้เลย', 'ok');
+  openSheet({
+    title: 'เปิดโหมดอัตโนมัติแล้ว',
+    sub: 'อ่านสองข้อนี้ก่อนใช้ในคาบเรียน',
+    body: `<ol class="auto-tips">
+        <li>ระบบนับจาก <strong>สถานะจอจริง</strong> — ปิดจอแล้ววางไว้ ครบเวลาจะได้ขวดทันทีโดยไม่ต้องเปิดจอ</li>
+        <li>เปิดจอหรือสลับแอปก่อนครบเวลา = ขวดแตกเหมือนเดิม</li>
+        <li>เครื่อง Xiaomi/Oppo/Vivo ต้องตั้ง "ไม่ประหยัดแบตกับแอปนี้" ไม่งั้นระบบอาจปิด service กลางคัน</li>
+      </ol>
+      <button class="btn btn-block" data-tips-battery>🔋 ไปตั้งค่าแบตเตอรี่</button>
+      <button class="btn btn-primary btn-block" data-tips-close>เข้าใจแล้ว</button>`,
+    onMount(body, close) {
+      body.querySelector('[data-tips-battery]').addEventListener('click', () => screenState.openBatterySettings());
+      body.querySelector('[data-tips-close]').addEventListener('click', close);
+    },
+  });
+  render({ silent: true });
+}
+
+async function disableAutoMode() {
+  const res = await screenState.disarm();
+  state.auto = res ?? { armed: false };
+  toast('ปิดโหมดอัตโนมัติแล้ว กลับไปกดเริ่มเองตามปกติ', 'ok');
+  render({ silent: true });
+}
+
 /* -------------------------------------------------------------------- home */
 
 async function viewHome() {
-  const me = await api.me();
+  const [me, auto] = await Promise.all([api.me(), screenState.autoState()]);
   state.me = me;
+  state.auto = auto;
   if (me.user.role !== 'student') return go('/staff');
 
   const { pet, wallets, streak, today, recent } = me;
   const hs = state.homeState ?? {};
   const mood = moodOf(pet);
+  const autoArmed = Boolean(auto?.armed);
 
   const active = hs.session
     ? `<div class="focus-cta"><h3>มีเซสชันค้างอยู่ 🌙</h3>
@@ -548,8 +651,9 @@ async function viewHome() {
     </div>
 
     ${active}
+    ${autoCard(auto, me)}
     ${
-      hs.session
+      hs.session || autoArmed
         ? ''
         : `<div class="focus-cta">
             <h3>พร้อมนอนหลับหรือยัง?</h3>
@@ -583,6 +687,13 @@ async function viewHome() {
   on('feed', () => feedPet());
   on('pat', () => patPet());
   on('start-focus', () => openSubjectPicker());
+  on('auto-on', () => enableAutoMode());
+  on('auto-off', () => disableAutoMode());
+  on('auto-battery', () => screenState.openBatterySettings());
+  on('auto-notify', async () => {
+    await screenState.requestNotificationPermission();
+    render({ silent: true });
+  });
   on('resume-focus', () => runWakeCheck());
   on('exchange', (el) => openExchange(wallets.find((w) => String(w.subjectId) === el.dataset.id)));
   on('rank', (el) => openRank(Number(el.dataset.id)));
@@ -1928,6 +2039,7 @@ async function render({ silent = false } = {}) {
     if (seq !== renderSeq || !result) return;
     app.innerHTML = shell(result.html, result.activeTab ?? path);
     window.scrollTo({ top: scrollY });
+    scheduleAutoRefresh(path);
     checkActiveSession();
   } catch (err) {
     if (seq !== renderSeq) return;
@@ -1943,9 +2055,23 @@ async function render({ silent = false } = {}) {
   }
 }
 
+let autoTimer = null;
+
+/** ระหว่างเปิดหน้าแรกและโหมดอัตโนมัติทำงานอยู่ ให้ดึงสถานะจาก service มาอัปเดตการ์ดเป็นระยะ */
+function scheduleAutoRefresh(path) {
+  clearTimeout(autoTimer);
+  autoTimer = null;
+  if (path !== '/home' || !state.auto?.armed) return;
+  autoTimer = setTimeout(() => {
+    if (currentPath() === '/home' && document.visibilityState === 'visible') render({ silent: true });
+  }, 20_000);
+}
+
 /** ถ้ามีเซสชันค้างอยู่ (เช่น ปิดแท็บไป) ให้ชวนกลับไปทำต่อ */
 async function checkActiveSession() {
   if (state.me?.user?.role !== 'student' || state.homeState?.session) return;
+  // โหมดอัตโนมัติ: service เป็นเจ้าของเซสชัน ห้ามเปิดจอโหมดหลับมาจบซ้ำ
+  if (state.auto?.armed) return;
 
   // native: ถ้าระบบยังนับเซสชันค้างอยู่ (ปิดแอป/เครื่องรีสตาร์ท) ให้กลับเข้าจอโหมดหลับ
   if (screenState.available()) {
@@ -1992,6 +2118,11 @@ document.addEventListener('click', (e) => {
 });
 
 window.addEventListener('hashchange', () => render());
+document.addEventListener('visibilitychange', () => {
+  // กลับเข้าแอปหลังปิดจอ: ดึงผลล่าสุดจาก service + เซิร์ฟเวอร์มาแสดง
+  if (document.visibilityState !== 'visible') return;
+  if (state.auto?.armed && currentPath() === '/home') render({ silent: true });
+});
 window.addEventListener('auth:password-change', () => {
   if (state.me?.user) state.me.user.mustChangePassword = true;
   clearOverlays();

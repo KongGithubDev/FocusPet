@@ -76,6 +76,28 @@ export function validateTimetable(raw) {
   };
 }
 
+/**
+ * รวม subjectId ทุกตัวที่ถูกอ้างในตารางเรียน (ไม่ซ้ำ)
+ * แยกออกมาจาก validateTimetable เพราะสคริปต์ seed/import เรียก validate โดยไม่มีฐานข้อมูล
+ */
+function timetableSubjectIds(data) {
+  const ids = new Set();
+  for (const day of data.days) {
+    for (const slot of Object.values(day.slots)) {
+      if (slot.subjectId) ids.add(slot.subjectId);
+    }
+  }
+  return [...ids];
+}
+
+/** วิชาที่ตารางอ้างถึงต้องเป็นวิชาที่ "เปิดใช้งาน" และอยู่ในห้องเดียวกันเท่านั้น */
+function assertSubjectsInClass(db, classId, subjectIds) {
+  for (const id of subjectIds) {
+    const row = db.prepare('SELECT id FROM subjects WHERE id = ? AND class_id = ? AND active = 1').get(id, classId);
+    if (!row) throw bad(`วิชารหัส ${id} ไม่ใช่วิชาที่เปิดใช้งานของห้องนี้`, 'subject_not_in_class');
+  }
+}
+
 export function saveTimetable(db, classId, data, { now, userId }) {
   db.prepare(
     `INSERT INTO timetables (class_id, data, updated_at, updated_by) VALUES (?, ?, ?, ?)
@@ -142,9 +164,92 @@ export default [
       const klass = ctx.db.prepare('SELECT id, name FROM classes WHERE id = ?').get(classId);
       if (!klass) throw notFound('ไม่พบห้องเรียนนี้');
       const data = validateTimetable(ctx.body.timetable);
+      // ตรวจการผูกวิชาที่ชั้น route (validateTimetable ต้องไม่แตะฐานข้อมูล)
+      assertSubjectsInClass(ctx.db, classId, timetableSubjectIds(data));
       saveTimetable(ctx.db, classId, data, { now: ctx.now, userId: admin.id });
       ctx.audit(admin.id, 'timetable.update', { classId, periods: data.periods.length, days: data.days.length });
       return { ok: true, classId, periods: data.periods.length, days: data.days.length };
+    },
+  ],
+
+  [
+    'GET',
+    '/api/admin/timetables/:classId',
+    async (ctx) => {
+      // ข้อมูลที่หน้าจับคู่ "รหัสวิชาในตาราง ↔ วิชาในระบบ" ต้องใช้
+      requireAdmin(ctx);
+      const classId = int(ctx.params.classId, { field: 'ห้องเรียน', min: 1 });
+      const klass = ctx.db.prepare('SELECT id, name, code FROM classes WHERE id = ?').get(classId);
+      if (!klass) throw notFound('ไม่พบห้องเรียนนี้');
+      const row = ctx.db.prepare('SELECT data, updated_at FROM timetables WHERE class_id = ?').get(classId);
+      const timetable = row ? JSON.parse(row.data) : null;
+
+      const codes = new Map();
+      for (const day of timetable?.days ?? []) {
+        for (const slot of Object.values(day?.slots ?? {})) {
+          const entry = codes.get(slot.code) ?? { code: slot.code, slots: 0, subjectId: null };
+          entry.slots += 1;
+          if (entry.subjectId === null && slot.subjectId) entry.subjectId = slot.subjectId;
+          codes.set(slot.code, entry);
+        }
+      }
+
+      const subjects = ctx.db
+        .prepare('SELECT id, name FROM subjects WHERE class_id = ? AND active = 1 ORDER BY id')
+        .all(classId);
+
+      return {
+        classId: klass.id,
+        className: klass.name,
+        classCode: klass.code,
+        updatedAt: row?.updated_at ?? null,
+        timetable,
+        codes: [...codes.values()].sort((a, b) => a.code.localeCompare(b.code, 'th')),
+        subjects: subjects.map((s) => ({ id: s.id, name: s.name })),
+      };
+    },
+  ],
+
+  [
+    'POST',
+    '/api/admin/timetables/:classId/map',
+    async (ctx) => {
+      // จับคู่ทีเดียวทั้งตาราง: รหัสวิชาในตาราง (เช่น "ค33202") → วิชาในระบบ
+      const admin = requireAdmin(ctx);
+      const classId = int(ctx.params.classId, { field: 'ห้องเรียน', min: 1 });
+      if (!ctx.db.prepare('SELECT id FROM classes WHERE id = ?').get(classId)) throw notFound('ไม่พบห้องเรียนนี้');
+      const row = ctx.db.prepare('SELECT data FROM timetables WHERE class_id = ?').get(classId);
+      if (!row) throw notFound('ห้องนี้ยังไม่มีตารางเรียนในระบบ');
+
+      const raw = ctx.body.map;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw bad('map ต้องเป็นอ็อบเจกต์ {"รหัสวิชา": id}');
+      const pairs = Object.entries(raw);
+      if (!pairs.length || pairs.length > 200) throw bad('จับคู่ได้ครั้งละ 1–200 รหัส');
+      const wanted = new Map();
+      for (const [code, value] of pairs) {
+        const key = str(code, { field: 'รหัสวิชาในตาราง', min: 1, max: 40 });
+        wanted.set(key, value === null ? null : int(value, { field: 'วิชาในระบบ', min: 1 }));
+      }
+      assertSubjectsInClass(ctx.db, classId, [...wanted.values()].filter((v) => v !== null));
+
+      const data = validateTimetable(JSON.parse(row.data));
+      const used = new Set();
+      let updated = 0;
+      for (const day of data.days) {
+        for (const slot of Object.values(day.slots)) {
+          if (!wanted.has(slot.code)) continue;
+          const subjectId = wanted.get(slot.code);
+          used.add(slot.code);
+          if (subjectId === null) delete slot.subjectId;
+          else slot.subjectId = subjectId;
+          updated += 1;
+        }
+      }
+      const unmatched = [...wanted.keys()].filter((code) => !used.has(code));
+
+      saveTimetable(ctx.db, classId, data, { now: ctx.now, userId: admin.id });
+      ctx.audit(admin.id, 'timetable.map', { classId, updated, unmatched });
+      return { ok: true, updated, unmatched };
     },
   ],
 
