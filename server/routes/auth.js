@@ -13,6 +13,8 @@ import {
 import { createSession, destroySession, destroyUserSessions, COOKIE_NAME } from '../session.js';
 import { SPECIES_IDS } from '../game.js';
 import { STUDENT_ID, lookupStudent } from '../roster.js';
+// อ่านสวิตช์โหมดทดสอบจากที่เดียว (server/routes/focus.js) ไม่อ่าน env ซ้ำสองที่
+import { TEST_MODE, TEST_MIN_SECONDS } from './focus.js';
 
 const USERNAME = /^[a-zA-Z0-9._-]{3,24}$/;
 
@@ -175,6 +177,9 @@ export default [
         appName: 'FocusPet',
         timezoneOffsetMinutes: Number(process.env.TZ_OFFSET_MINUTES ?? 420),
         privacyUrl: '/privacy.html',
+        // แอปใช้ค่านี้ตัดสินว่าจะโชว์เมนู "โหมดทดสอบ" หรือไม่
+        testMode: TEST_MODE,
+        testMinSeconds: TEST_MIN_SECONDS,
         classes: classes.map((c) => ({ name: c.name, code: c.code })),
       };
     },

@@ -1827,3 +1827,31 @@ input[type='range']::-moz-range-thumb {
 .auto-tips li {
   margin-bottom: 8px;
 }
+
+/* ---------------------------------------- เมนูทดสอบ */
+
+.test-presets {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.test-presets .btn {
+  padding: 10px 8px;
+  font-size: 0.9rem;
+}
+
+.test-banner {
+  background: #fff3cd;
+  border: 1px solid #f0d58c;
+  color: #6b5518;
+  border-radius: 12px;
+  padding: 10px 14px;
+  margin: 0 0 12px;
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
+.test-banner .link-btn {
+  color: #8a6d1f;
+}

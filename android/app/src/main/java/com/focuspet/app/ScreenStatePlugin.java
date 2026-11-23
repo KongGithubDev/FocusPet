@@ -118,6 +118,7 @@ public class ScreenStatePlugin extends Plugin {
     public void arm(PluginCall call) {
         String baseUrl = call.getString("baseUrl", "");
         String token = call.getString("token", "");
+        int testSeconds = call.getInt("testSeconds", 0);
         if (baseUrl == null || baseUrl.isEmpty() || token == null || token.isEmpty()) {
             call.reject("ต้องส่ง baseUrl และ token");
             return;
@@ -136,6 +137,7 @@ public class ScreenStatePlugin extends Plugin {
             .putBoolean("armed", true)
             .putString("baseUrl", baseUrl)
             .putString("token", token)
+            .putInt("testSeconds", testSeconds)
             .apply();
 
         Intent intent = new Intent(getContext(), FocusService.class);
@@ -143,6 +145,7 @@ public class ScreenStatePlugin extends Plugin {
         intent.putExtra("action", FocusService.ACTION_ARM);
         intent.putExtra("baseUrl", baseUrl);
         intent.putExtra("token", token);
+        intent.putExtra("testSeconds", testSeconds);
         startFocusService(intent);
         call.resolve(autoStateObject());
     }
@@ -263,6 +266,7 @@ public class ScreenStatePlugin extends Plugin {
                 == PackageManager.PERMISSION_GRANTED;
         }
         out.put("notificationsAllowed", notifications);
+        out.put("testSeconds", p.getInt("testSeconds", 0));
         out.put("serviceRunning", isServiceRunning());
         return out;
     }

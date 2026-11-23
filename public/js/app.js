@@ -397,6 +397,107 @@ function renderPasswordChange({ forced = false, username = '' } = {}) {
   });
 }
 
+/* ------------------------------------------------------------ เมนูทดสอบ */
+
+const TEST_PRESETS = [
+  { seconds: 20, label: '20 วินาที' },
+  { seconds: 60, label: '1 นาที' },
+  { seconds: 120, label: '2 นาที' },
+  { seconds: 0, label: 'ของจริง (ตามวิชา)' },
+];
+
+/**
+ * เมนูทดสอบ — โผล่เฉพาะเมื่อเซิร์ฟเวอร์เปิด `TEST_MODE=1` เท่านั้น
+ * มีไว้ให้ทดสอบทั้งวงจรโดยไม่ต้องรอครบ 10 นาทีจริง
+ */
+async function openTestSheet() {
+  const auto = screenState.autoAvailable() ? await screenState.autoState() : null;
+  const chosen = testSeconds();
+
+  const presets = TEST_PRESETS.map(
+    (p) => `<button class="btn ${p.seconds === chosen ? 'btn-primary' : ''}" data-preset="${p.seconds}">${p.label}</button>`,
+  ).join('');
+
+  const autoLine = !screenState.autoAvailable()
+    ? 'เปิดในเบราว์เซอร์ — โหมดอัตโนมัติมีเฉพาะในแอป Android'
+    : auto?.armed
+      ? `โหมดอัตโนมัติ: เปิดอยู่${auto.serviceRunning === false ? ' (service ไม่ทำงาน!)' : ''}` +
+        `${auto.sessionId ? ` · กำลังนับ${auto.counting ? '' : ' (จอติดอยู่)'} ${Math.round((auto.darkAccumMs ?? 0) / 1000)} วิ` : ' · ยังไม่มีรอบ'}` +
+        `${auto.testSeconds ? ` · รอบทดสอบ ${auto.testSeconds} วิ` : ''}`
+      : 'โหมดอัตโนมัติ: ปิดอยู่';
+
+  openSheet({
+    title: '🧪 เมนูทดสอบ',
+    sub: 'เซิร์ฟเวอร์เปิด TEST_MODE อยู่ · ห้ามเปิดบนเครื่องที่ใช้งานจริง',
+    body: `
+      <p class="muted small">${esc(autoLine)}${auto?.lastResult ? ` · ล่าสุด: ${esc(auto.lastResult)}` : ''}</p>
+      <div class="field">
+        <label>ความยาวรอบสำหรับทดสอบ</label>
+        <div class="test-presets">${presets}</div>
+        <p class="muted small">มีผลกับทั้งการกดเริ่มเองและโหมดอัตโนมัติ · เซิร์ฟเวอร์จำกัด 10–600 วินาที</p>
+      </div>
+      <div class="sheet-actions">
+        <button class="btn btn-mint btn-block" data-test="finish">⏭️ จบรอบนี้ทันที (ได้ขวดเลย)</button>
+        <button class="btn btn-block" data-test="refresh">🔄 รีเฟรชสถานะ</button>
+        <button class="btn btn-block" data-test="cleanup">🧹 ล้างข้อมูลทดสอบของฉัน</button>
+      </div>`,
+    onMount(body, close) {
+      for (const button of body.querySelectorAll('[data-preset]')) {
+        button.addEventListener('click', async () => {
+          const seconds = Number(button.dataset.preset);
+          setTestSeconds(seconds);
+          // โหมดอัตโนมัติอ่านค่านี้ตอนติดอาวุธ → ต้องส่งค่าใหม่ให้ service
+          if (auto?.armed && endpoint.base && storedToken()) {
+            await screenState.arm({ baseUrl: endpoint.base, token: storedToken(), testSeconds: seconds });
+          }
+          toast(seconds ? `ตั้งรอบทดสอบเป็น ${seconds} วินาที` : 'กลับไปใช้เวลาจริงของวิชา', 'ok');
+          close();
+          openTestSheet();
+        });
+      }
+
+      body.querySelector('[data-test="refresh"]').addEventListener('click', () => {
+        close();
+        openTestSheet();
+      });
+
+      body.querySelector('[data-test="finish"]').addEventListener('click', async () => {
+        try {
+          const res = await api.testFinish();
+          close();
+          clearOverlays();
+          state.homeState = {};
+          state.me = await api.me();
+          if (res?.reward) {
+            celebrate({
+              title: 'จบรอบแบบทดสอบ',
+              message: `ได้ ${res.reward.bottles} ขวด วิชา${res.reward.subjectName ?? ''}`,
+              pills: [{ text: `+${res.reward.bottles} ขวด` }, { text: `+${res.reward.treats} ขนม` }],
+              onClose: () => render(),
+            });
+          } else {
+            render();
+          }
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+
+      body.querySelector('[data-test="cleanup"]').addEventListener('click', async () => {
+        try {
+          const res = await api.testCleanup();
+          close();
+          toast(`ล้างแล้ว: ${res.sessions} รอบ · ${res.bottles} ขวด`, 'ok');
+          state.me = await api.me();
+          render();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+    },
+  });
+}
+
 /** เมนูบัญชี (ปุ่ม ↩ บนแถบบน) — เปลี่ยนรหัสผ่าน / ออกจากระบบ / ออกจากทุกเครื่อง */
 function openAccountSheet() {
   const user = state.me?.user;
@@ -407,6 +508,7 @@ function openAccountSheet() {
       <div class="sheet-actions">
         <button class="btn btn-block" data-sheet="password">🔑 เปลี่ยนรหัสผ่าน</button>
         <button class="btn btn-block" data-sheet="privacy">🛡️ ประกาศความเป็นส่วนตัว</button>
+        ${state.meta?.testMode ? '<button class="btn btn-block" data-sheet="test">🧪 เมนูทดสอบ</button>' : ''}
         <button class="btn btn-block" data-sheet="logout-all">📵 ออกจากระบบทุกเครื่อง</button>
         <button class="btn btn-primary btn-block" data-sheet="logout">↩ ออกจากระบบเครื่องนี้</button>
       </div>`,
@@ -418,6 +520,10 @@ function openAccountSheet() {
       body.querySelector('[data-sheet="privacy"]').addEventListener('click', () => {
         close();
         openPrivacy();
+      });
+      body.querySelector('[data-sheet="test"]')?.addEventListener('click', () => {
+        close();
+        openTestSheet();
       });
       body.querySelector('[data-sheet="logout-all"]').addEventListener('click', async () => {
         close();
@@ -494,6 +600,27 @@ function shell(content, activeTab) {
 
 // โทเคนถูกเก็บโดย public/js/api.js (endpoint.setToken) — service ฝั่ง Android ต้องใช้ค่าเดียวกัน
 const TOKEN_KEY = 'focuspet.token';
+const TEST_SECONDS_KEY = 'focuspet.testSeconds';
+
+/** ความยาวรอบที่เลือกไว้ในเมนูทดสอบ (0 = ใช้ค่าจริงของวิชา) — ใช้ได้เฉพาะเมื่อเซิร์ฟเวอร์เปิดโหมดทดสอบ */
+function testSeconds() {
+  if (!state.meta?.testMode) return 0;
+  try {
+    const n = Number(localStorage.getItem(TEST_SECONDS_KEY) ?? 0);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function setTestSeconds(n) {
+  try {
+    if (n > 0) localStorage.setItem(TEST_SECONDS_KEY, String(n));
+    else localStorage.removeItem(TEST_SECONDS_KEY);
+  } catch {
+    /* โหมดส่วนตัว — ใช้ค่าตั้งต้น */
+  }
+}
 
 function storedToken() {
   try {
@@ -558,7 +685,7 @@ async function enableAutoMode() {
     return;
   }
   await screenState.requestNotificationPermission();
-  const res = await screenState.arm({ baseUrl: endpoint.base, token });
+  const res = await screenState.arm({ baseUrl: endpoint.base, token, testSeconds: testSeconds() });
   if (!res?.armed) {
     toast('เปิดโหมดอัตโนมัติไม่สำเร็จ ลองเปิดแอปใหม่อีกครั้ง', 'error');
     return;
@@ -606,7 +733,7 @@ async function viewHome() {
 
   // เคยเปิดโหมดอัตโนมัติไว้แต่ service ไม่ได้ทำงานแล้ว (เช่นถูกระบบประหยัดแบตฆ่า) → สั่งเปิดใหม่ให้เงียบ ๆ
   if (autoArmed && auto?.serviceRunning === false && endpoint.base && storedToken()) {
-    screenState.arm({ baseUrl: endpoint.base, token: storedToken() });
+    screenState.arm({ baseUrl: endpoint.base, token: storedToken(), testSeconds: testSeconds() });
   }
 
   const active = hs.session
@@ -655,6 +782,13 @@ async function viewHome() {
       <div class="stat"><div class="stat-icon">🔥</div><div class="stat-value">${streak.best}</div><div class="stat-label">สถิติวันติด</div></div>
     </div>
 
+    ${
+      state.meta?.testMode
+        ? `<div class="test-banner">🧪 โหมดทดสอบเปิดอยู่${
+            testSeconds() ? ` · รอบละ ${testSeconds()} วินาที` : ' · ใช้เวลาจริงของวิชา'
+          } <button class="link-btn" data-action="test-menu">เปิดเมนูทดสอบ</button></div>`
+        : ''
+    }
     ${active}
     ${autoCard(auto, me)}
     ${
@@ -692,6 +826,7 @@ async function viewHome() {
   on('feed', () => feedPet());
   on('pat', () => patPet());
   on('start-focus', () => openSubjectPicker());
+  on('test-menu', () => openTestSheet());
   on('auto-on', () => enableAutoMode());
   on('auto-off', () => disableAutoMode());
   on('auto-battery', () => screenState.openBatterySettings());
@@ -1061,7 +1196,7 @@ on('pick-subject', async (el) => {
 async function startFocus(subject) {
   let session;
   try {
-    const res = await api.startFocus(subject.subjectId);
+    const res = await api.startFocus(subject.subjectId, testSeconds());
     session = { ...res.session, subjectName: subject.name, bottlesToday: res.bottlesTodayForSubject, dailyCap: res.dailyCap };
   } catch (err) {
     toast(err.message, 'error');
@@ -2012,6 +2147,7 @@ const views = {
 
 async function render({ silent = false } = {}) {
   const seq = ++renderSeq;
+  if (!state.meta) state.meta = await api.meta().catch(() => null);
   if (!state.me) {
     const me = await api.me().catch(() => null);
     if (!me) return renderAuth();

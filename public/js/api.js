@@ -144,6 +144,12 @@ export function beacon(path, payload) {
   }).catch(() => {});
 }
 
+/**
+ * ใส่ testSeconds ลงใน body เฉพาะเมื่อโหมดทดสอบส่งค่ามาจริง
+ * (ผู้เรียกเดิมที่ส่งอาร์กิวเมนต์เดียวจะได้ body เหมือนเดิมเป๊ะ)
+ */
+const testBody = (testSeconds) => (Number(testSeconds) > 0 ? { testSeconds: Number(testSeconds) } : {});
+
 export const api = {
   get: (path) => request('GET', path),
   post: (path, body = {}) => request('POST', path, body),
@@ -160,14 +166,19 @@ export const api = {
   meta: () => request('GET', '/api/meta'),
   timetable: (classId) => request('GET', `/api/timetable${classId ? `?classId=${encodeURIComponent(classId)}` : ''}`),
 
-  startFocus: (subjectId) => request('POST', '/api/focus/start', { subjectId }),
+  startFocus: (subjectId, testSeconds) => request('POST', '/api/focus/start', { subjectId, ...testBody(testSeconds) }),
   beat: (payload) => request('POST', '/api/focus/beat', payload),
   wake: (sessionId) => request('POST', '/api/focus/wake', { sessionId }),
   completeFocus: (payload) => request('POST', '/api/focus/complete', payload),
   cancelFocus: (sessionId, reason) => request('POST', '/api/focus/cancel', { sessionId, reason }),
   activeFocus: () => request('GET', '/api/focus/active'),
   suggestFocus: () => request('GET', '/api/focus/suggest'),
-  autoFocus: (subjectId) => request('POST', '/api/focus/auto', subjectId ? { subjectId } : {}),
+  autoFocus: (subjectId, testSeconds) =>
+    request('POST', '/api/focus/auto', { ...(subjectId ? { subjectId } : {}), ...testBody(testSeconds) }),
+
+  // โหมดทดสอบ (เปิดด้วย TEST_MODE บนเซิร์ฟเวอร์เท่านั้น)
+  testFinish: () => request('POST', '/api/focus/test/finish', {}),
+  testCleanup: () => request('POST', '/api/focus/test/cleanup', {}),
 
   feed: () => request('POST', '/api/pet/feed', {}),
   pat: () => request('POST', '/api/pet/pat', {}),

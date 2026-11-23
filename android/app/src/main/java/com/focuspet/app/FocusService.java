@@ -88,6 +88,7 @@ public class FocusService extends Service {
     private String baseUrl = "";
     private String token = "";
 
+    private int testSeconds = 0;          // > 0 = โหมดทดสอบ: ขอให้รอบสั้นลง (เซิร์ฟเวอร์ตัดสินว่าจะให้หรือไม่)
     private String sessionId = "";
     private String subjectName = "";
     private long requiredMs = 0;
@@ -124,6 +125,7 @@ public class FocusService extends Service {
             String tok = intent.getStringExtra("token");
             if (url != null && !url.isEmpty()) baseUrl = url;
             if (tok != null && !tok.isEmpty()) token = tok;
+            if (intent.hasExtra("testSeconds")) testSeconds = intent.getIntExtra("testSeconds", 0);
         }
 
         if (baseUrl.isEmpty() || token.isEmpty()) {
@@ -224,8 +226,16 @@ public class FocusService extends Service {
     private void requestAutoStart() {
         if (busy || !sessionId.isEmpty()) return;
         busy = true;
+        final JSONObject body = new JSONObject();
+        if (testSeconds > 0) {
+            try {
+                body.put("testSeconds", testSeconds);
+            } catch (Exception ignored) {
+                // JSONObject.put โยน exception เฉพาะคีย์ว่าง
+            }
+        }
         net.execute(() -> {
-            JSONObject res = post("/api/focus/auto", new JSONObject());
+            JSONObject res = post("/api/focus/auto", body);
             handler.post(() -> {
                 busy = false;
                 if (res == null) {
@@ -670,6 +680,7 @@ public class FocusService extends Service {
             .putLong("darkStartElapsed", darkStartElapsed)
             .putString("lastResult", lastResult)
             .putLong("bottlesToday", bottlesToday)
+            .putInt("testSeconds", testSeconds)
             .putLong("savedAtWall", System.currentTimeMillis())
             .apply();
     }
@@ -686,6 +697,7 @@ public class FocusService extends Service {
         darkStartElapsed = p.getLong("darkStartElapsed", -1);
         lastResult = p.getString("lastResult", "");
         bottlesToday = p.getLong("bottlesToday", 0);
+        testSeconds = p.getInt("testSeconds", 0);
         // elapsedRealtime รีเซ็ตเมื่อเครื่องรีบูต — ค่าที่เก็บไว้ก่อนรีบูตใช้ไม่ได้
         if (darkStartElapsed > SystemClock.elapsedRealtime()) {
             darkStartElapsed = -1;

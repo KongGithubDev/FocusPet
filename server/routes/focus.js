@@ -3,6 +3,60 @@ import { HttpError, bad, conflict, notFound, forbidden, int, str, oneOf, tooMany
 import { RULES, loadPet, walletRows, streakFor, sessionsToday } from '../game.js';
 import { dayKey, TZ_OFFSET_MINUTES } from '../db.js';
 
+/* ------------------------------------------------------- โหมดทดสอบ (สวิตช์) */
+
+/**
+ * โหมดทดสอบ — เปิดได้ด้วยตัวแปรสภาพแวดล้อม `TEST_MODE=1` เท่านั้น
+ * อ่านค่าครั้งเดียวตอนโหลดโมดูล (แบบเดียวกับ TRUST_PROXY ใน server/lib.js)
+ * ค่าเริ่มต้นคือ "ปิด" เพื่อให้เซิร์ฟเวอร์ของโรงเรียนเข้าถึงเส้นทางทดสอบไม่ได้เลย
+ */
+export const TEST_MODE = ['1', 'true', 'yes'].includes(String(process.env.TEST_MODE ?? '').toLowerCase());
+
+/** ช่วงเวลาที่ยอมให้ย่อในโหมดทดสอบ (วินาที) */
+export const TEST_MIN_SECONDS = 10;
+export const TEST_MAX_SECONDS = 600;
+
+/** ธงที่ติดไว้กับเซสชันทดสอบ เพื่อให้ตามล้างทีหลังได้ */
+const TEST_FLAG = 'test';
+
+/**
+ * อ่าน testSeconds จาก body
+ * โหมดทดสอบปิด → คืน null เสมอ (มองข้ามค่าที่ส่งมาเงียบ ๆ ไม่ถือเป็นข้อผิดพลาด)
+ * โหมดทดสอบเปิด → ต้องเป็นจำนวนเต็ม 10–600 วินาที ไม่งั้น 400
+ */
+function readTestSeconds(ctx) {
+  if (!TEST_MODE) return null;
+  const raw = ctx.body.testSeconds;
+  if (raw === undefined || raw === null) return null;
+  return int(raw, { field: 'เวลาทดสอบ (วินาที)', min: TEST_MIN_SECONDS, max: TEST_MAX_SECONDS });
+}
+
+/** เส้นทางเฉพาะโหมดทดสอบ: นักเรียนเท่านั้น และต้องเปิด TEST_MODE ไว้ด้วย */
+function requireTestMode(ctx) {
+  const user = ctx.requireStudent();
+  if (!TEST_MODE) {
+    throw new HttpError(403, 'test_mode_off', 'โหมดทดสอบปิดอยู่บนเซิร์ฟเวอร์นี้');
+  }
+  return user;
+}
+
+/**
+ * รวมธงเดิมที่บันทึกไว้ตอน "เริ่ม" เซสชัน เข้ากับธงที่คำนวณได้ตอน "จบ" เซสชัน
+ * ถ้าไม่รวม ธง test ที่ติดตอนเริ่มจะถูกเขียนทับหายไป ทำให้ตามล้างข้อมูลทดสอบไม่ได้
+ */
+function mergeFlags(stored, extra = []) {
+  let existing = [];
+  try {
+    const parsed = stored ? JSON.parse(stored) : [];
+    if (Array.isArray(parsed)) existing = parsed.filter((f) => typeof f === 'string');
+  } catch {
+    existing = [];
+  }
+  const out = [...existing];
+  for (const flag of extra) if (!out.includes(flag)) out.push(flag);
+  return out;
+}
+
 function loadOwnedSession(ctx, sessionId) {
   const id = str(sessionId, { field: 'รหัสเซสชัน', min: 8, max: 64 });
   const row = ctx.db.prepare('SELECT * FROM focus_sessions WHERE id = ?').get(id);
@@ -36,8 +90,11 @@ function sessionView(row) {
  * เริ่มเซสชันโฟกัสหลังจาก "รู้วิชาแล้ว"
  * ใช้ร่วมกันระหว่าง POST /api/focus/start (นักเรียนกดเลือกวิชาเอง)
  * และ POST /api/focus/auto (โหมดอัตโนมัติ — เซิร์ฟเวอร์เลือกวิชาให้)
+ *
+ * options.testSeconds (โหมดทดสอบเท่านั้น) = ใช้เวลานี้แทน focus_seconds ของวิชา
+ * และติดธง "test" ไว้ตั้งแต่ตอนเริ่ม เพื่อให้รู้ว่าเป็นรอบทดสอบแม้หลังจบแล้ว
  */
-export function startSession(ctx, subject) {
+export function startSession(ctx, subject, { testSeconds = null } = {}) {
   const { db, now } = ctx;
   const user = ctx.requireStudent();
 
@@ -62,11 +119,12 @@ export function startSession(ctx, subject) {
   }
 
   const id = randomUUID();
-  const required = subject.focus_seconds;
+  const required = testSeconds ?? subject.focus_seconds;
+  const flags = testSeconds ? JSON.stringify([TEST_FLAG]) : null;
   db.prepare(
-    `INSERT INTO focus_sessions (id, user_id, subject_id, state, started_at, last_beat_at, required_seconds, ip, ua)
-     VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?)`,
-  ).run(id, user.id, subject.id, now, now, required, ctx.ip, (ctx.req.headers['user-agent'] ?? '').slice(0, 200));
+    `INSERT INTO focus_sessions (id, user_id, subject_id, state, started_at, last_beat_at, required_seconds, flags, ip, ua)
+     VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)`,
+  ).run(id, user.id, subject.id, now, now, required, flags, ctx.ip, (ctx.req.headers['user-agent'] ?? '').slice(0, 200));
 
   return {
     session: {
@@ -217,7 +275,7 @@ export default [
         .get(subjectId, user.classId);
       if (!subject) throw notFound('ไม่พบวิชานี้ในห้องเรียนของคุณ');
 
-      return startSession(ctx, subject);
+      return startSession(ctx, subject, { testSeconds: readTestSeconds(ctx) });
     },
   ],
 
@@ -246,6 +304,8 @@ export default [
         ctx.body.subjectId === undefined || ctx.body.subjectId === null
           ? null
           : int(ctx.body.subjectId, { field: 'วิชา', min: 1 });
+      // ตรวจก่อนเลือกวิชา เพื่อให้ค่า testSeconds ที่ผิดได้ 400 เสมอ ไม่ใช่ 429 จากโควตา
+      const testSeconds = readTestSeconds(ctx);
 
       const resolved = resolveAutoSubject(ctx, user, wanted);
       if (!resolved.subject) {
@@ -259,7 +319,7 @@ export default [
       }
 
       return {
-        ...startSession(ctx, resolved.subject),
+        ...startSession(ctx, resolved.subject, { testSeconds }),
         source: resolved.source,
         inClass: resolved.inClass,
         period: resolved.period,
@@ -400,55 +460,7 @@ export default [
         return { ok: false, reason: 'too_early', gapSeconds: Math.floor(gapMs / 1000), requiredSeconds: row.required_seconds };
       }
 
-      const subject = db.prepare('SELECT * FROM subjects WHERE id = ?').get(row.subject_id);
-      const streak = streakFor(db, user.id, now);
-      const bottles = RULES.bottlePerSession;
-      let treats = RULES.treatPerSession;
-      if (streak.current >= 7) treats += RULES.streakBonus7;
-      else if (streak.current >= 3) treats += RULES.streakBonus3;
-
-      ctx.tx(() => {
-        db.prepare(            `UPDATE focus_sessions SET state = 'completed', ended_at = ?, gap_seconds = ?, reward_bottles = ?, flags = ?,
-                                      native_ms = ?, platform = ?
-              WHERE id = ?`,
-        ).run(
-          now,
-          Math.floor(gapMs / 1000),
-          bottles,
-          flags.length ? JSON.stringify(flags) : null,
-          hasNative ? Math.floor(nativeMs) : null,
-          platform,
-          row.id,
-        );
-        db.prepare(
-          `INSERT INTO xp_ledger (user_id, subject_id, delta, reason, ref, created_at) VALUES (?, ?, ?, 'focus', ?, ?)`,
-        ).run(user.id, row.subject_id, bottles, row.id, now);
-        db.prepare(
-          `INSERT INTO treat_ledger (user_id, delta, reason, ref, created_at) VALUES (?, ?, 'focus', ?, ?)`,
-        ).run(user.id, treats, row.id, now);
-        ctx.audit(user.id, 'focus.complete', { subjectId: row.subject_id, gapSeconds: Math.floor(gapMs / 1000), bottles, flags });
-      });
-
-      const todayCount = db
-        .prepare(
-          `SELECT COUNT(*) AS n FROM focus_sessions WHERE user_id = ? AND subject_id = ? AND state = 'completed' AND ended_at >= ?`,
-        )
-        .get(user.id, row.subject_id, ctx.startOfToday).n;
-
-      return {
-        ok: true,
-        reward: {
-          bottles,
-          treats,
-          subjectName: subject.name,
-          minutesFocused: Math.floor(gapMs / 60_000),
-          flagCount: flags.length,
-        },
-        wallet: walletRows(db, user.id),
-        pet: loadPet(db, user.id, now),
-        streak: streakFor(db, user.id, now),
-        today: { subjectSessions: todayCount, dailyCap: subject.daily_cap },
-      };
+      return awardSession(ctx, row, { gapMs, flags, nativeMs: hasNative ? nativeMs : null, platform });
     },
   ],
 
@@ -485,6 +497,56 @@ export default [
   ],
 
   [
+    'POST',
+    '/api/focus/test/finish',
+    async (ctx) => {
+      // โหมดทดสอบ: ปิดเซสชันที่กำลังวิ่งเป็น "สำเร็จ" ทันที เหมือนจอดับครบเวลาจริง
+      const user = requireTestMode(ctx);
+      const row = ctx.db
+        .prepare(`SELECT * FROM focus_sessions WHERE user_id = ? AND state = 'running' ORDER BY started_at DESC`)
+        .get(user.id);
+      if (!row) throw new HttpError(404, 'no_active_session', 'ยังไม่มีเซสชันที่กำลังโฟกัสอยู่');
+
+      // นับว่าหน้าจอดับครบตามเวลาที่ตั้งไว้พอดี → รางวัลเท่ากับ /api/focus/complete ที่สำเร็จ
+      return awardSession(ctx, row, {
+        gapMs: row.required_seconds * 1000,
+        flags: [TEST_FLAG],
+        action: 'focus.test_finish',
+      });
+    },
+  ],
+
+  [
+    'POST',
+    '/api/focus/test/cleanup',
+    async (ctx) => {
+      // โหมดทดสอบ: ล้างร่องรอยของรอบทดสอบ "ของบัญชีตัวเองเท่านั้น"
+      const user = requireTestMode(ctx);
+      const { db } = ctx;
+      // flags เก็บเป็นสตริง JSON array จึงค้นด้วย LIKE '%"test"%' และบังคับ user_id ทุกคำสั่ง
+      const ids = db
+        .prepare(`SELECT id FROM focus_sessions WHERE user_id = ? AND flags LIKE '%"${TEST_FLAG}"%'`)
+        .all(user.id)
+        .map((r) => r.id);
+
+      let bottles = 0;
+      ctx.tx(() => {
+        for (const id of ids) {
+          bottles += db
+            .prepare('SELECT COALESCE(SUM(delta), 0) AS n FROM xp_ledger WHERE user_id = ? AND ref = ?')
+            .get(user.id, id).n;
+          db.prepare('DELETE FROM xp_ledger WHERE user_id = ? AND ref = ?').run(user.id, id);
+          db.prepare('DELETE FROM treat_ledger WHERE user_id = ? AND ref = ?').run(user.id, id);
+          db.prepare('DELETE FROM focus_sessions WHERE id = ? AND user_id = ?').run(id, user.id);
+        }
+        ctx.audit(user.id, 'focus.test_cleanup', { sessions: ids.length, bottles });
+      });
+
+      return { ok: true, sessions: ids.length, bottles };
+    },
+  ],
+
+  [
     'GET',
     '/api/focus/history',
     async (ctx) => {
@@ -508,7 +570,77 @@ export default [
   ],
 ];
 
+/**
+ * ปิดเซสชันเป็น "สำเร็จ" พร้อมจ่ายรางวัล (ขวด + ขนม) และบันทึกบัญชีแยกประเภท
+ * ใช้ร่วมกันระหว่าง POST /api/focus/complete และ POST /api/focus/test/finish
+ * เพื่อให้โหมดทดสอบได้รางวัลและข้อมูลเหมือนรอบจริงทุกอย่าง ต่างแค่ชื่อ action ใน audit
+ */
+function awardSession(ctx, row, { gapMs, flags = [], nativeMs = null, platform = null, action = 'focus.complete' }) {
+  const { db, now } = ctx;
+  const user = ctx.requireStudent();
+  const subject = db.prepare('SELECT * FROM subjects WHERE id = ?').get(row.subject_id);
+  const streak = streakFor(db, user.id, now);
+  const bottles = RULES.bottlePerSession;
+  let treats = RULES.treatPerSession;
+  if (streak.current >= 7) treats += RULES.streakBonus7;
+  else if (streak.current >= 3) treats += RULES.streakBonus3;
+
+  // รวมธงเดิม (เช่น "test" ที่ติดตอนเริ่ม) เข้ากับธงที่คำนวณได้ตอนนี้ ห้ามเขียนทับ
+  const finalFlags = mergeFlags(row.flags, flags);
+  const gapSeconds = Math.floor(gapMs / 1000);
+  const hasNative = Number.isFinite(nativeMs) && nativeMs > 0;
+
+  ctx.tx(() => {
+    db.prepare(
+      `UPDATE focus_sessions SET state = 'completed', ended_at = ?, gap_seconds = ?, reward_bottles = ?, flags = ?,
+                                native_ms = ?, platform = ?
+        WHERE id = ?`,
+    ).run(
+      now,
+      gapSeconds,
+      bottles,
+      finalFlags.length ? JSON.stringify(finalFlags) : null,
+      hasNative ? Math.floor(nativeMs) : null,
+      platform ?? null,
+      row.id,
+    );
+    db.prepare(
+      `INSERT INTO xp_ledger (user_id, subject_id, delta, reason, ref, created_at) VALUES (?, ?, ?, 'focus', ?, ?)`,
+    ).run(user.id, row.subject_id, bottles, row.id, now);
+    db.prepare(`INSERT INTO treat_ledger (user_id, delta, reason, ref, created_at) VALUES (?, ?, 'focus', ?, ?)`).run(
+      user.id,
+      treats,
+      row.id,
+      now,
+    );
+    ctx.audit(user.id, action, { subjectId: row.subject_id, gapSeconds, bottles, flags: finalFlags });
+  });
+
+  const todayCount = db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM focus_sessions WHERE user_id = ? AND subject_id = ? AND state = 'completed' AND ended_at >= ?`,
+    )
+    .get(user.id, row.subject_id, ctx.startOfToday).n;
+
+  return {
+    ok: true,
+    reward: {
+      bottles,
+      treats,
+      subjectName: subject.name,
+      minutesFocused: Math.floor(gapMs / 60_000),
+      flagCount: finalFlags.length,
+    },
+    wallet: walletRows(db, user.id),
+    pet: loadPet(db, user.id, now),
+    streak: streakFor(db, user.id, now),
+    today: { subjectSessions: todayCount, dailyCap: subject.daily_cap },
+  };
+}
+
 function failTheSession(ctx, row, { reason, gapMs, flags, nativeMs, platform }) {
+  // รวมธงเดิมด้วย เพื่อให้รอบทดสอบที่ขวดแตกยังตามล้างได้ (ธง "test" ต้องไม่หาย)
+  const finalFlags = mergeFlags(row.flags, flags ?? []);
   ctx.db
     .prepare(
       `UPDATE focus_sessions SET state = 'failed', ended_at = ?, gap_seconds = ?, fail_reason = ?, flags = ?,
@@ -519,10 +651,10 @@ function failTheSession(ctx, row, { reason, gapMs, flags, nativeMs, platform }) 
       ctx.now,
       Math.floor(gapMs / 1000),
       reason,
-      flags?.length ? JSON.stringify(flags) : null,
+      finalFlags.length ? JSON.stringify(finalFlags) : null,
       Number.isFinite(nativeMs) && nativeMs > 0 ? Math.floor(nativeMs) : null,
       platform ?? null,
       row.id,
     );
-  ctx.audit(row.user_id, 'focus.fail', { reason, gapMs, flags });
+  ctx.audit(row.user_id, 'focus.fail', { reason, gapMs, flags: finalFlags });
 }

@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 
 let createApp;
 let hashPassword;
+let TEST_MODE;
 let app;
 let base;
 let clock = Date.now();
@@ -18,10 +19,13 @@ const STRONG2 = 'Mocha4Bottle';
 process.env.TRUST_PROXY = '1';
 // ตั้งก่อน import server/app.js เพราะรายการ origin ถูกอ่านตอนโหลดโมดูล
 process.env.ALLOWED_ORIGINS = 'https://focuspet.example.com';
+// เช่นเดียวกัน: TEST_MODE ถูกอ่านตอนโหลด server/routes/focus.js จึงต้องตั้งก่อน import
+process.env.TEST_MODE = '1';
 
 before(async () => {
   ({ createApp } = await import('../server/app.js'));
   ({ hashPassword } = await import('../server/lib.js'));
+  ({ TEST_MODE } = await import('../server/routes/focus.js'));
 
   app = createApp({ dbPath: ':memory:', clock: () => clock });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
@@ -832,6 +836,189 @@ describe('จับคู่ตารางเรียนกับวิชา�
     for (const c of [student, teacher]) {
       assert.equal((await c.get('/api/admin/timetables/1')).status, 403);
       assert.equal((await c.post('/api/admin/timetables/1/map', { map: { 'ว30101': 1 } })).status, 403);
+    }
+  });
+});
+
+/* ------------------------------------------------- โหมดทดสอบ (TEST_MODE=1) */
+
+/**
+ * โหมดทดสอบมีไว้ให้ทดลองบนมือถือได้โดยไม่ต้องรอ 10 นาทีจริง
+ * ต้องเปิดด้วย env `TEST_MODE=1` เท่านั้น (ไฟล์นี้ตั้งไว้ด้านบนก่อน import server)
+ */
+describe('โหมดทดสอบ: ย่อเวลาโฟกัสและล้างข้อมูลทดสอบ', () => {
+  test('สวิตช์ TEST_MODE ถูกอ่านจาก env ตอนโหลดโมดูล', () => {
+    assert.equal(TEST_MODE, true, 'ไฟล์นี้ตั้ง TEST_MODE=1 ก่อน import จึงต้องเปิดอยู่');
+    // ฝั่ง "ปิด" ถูกคุมด้วย test/api.test.js ซึ่งรันแยกโปรเซสและไม่ได้ตั้ง TEST_MODE
+    // (ที่นั่นเช็กว่า /api/meta คืน testMode: false และเส้นทางทดสอบคืน 403 test_mode_off)
+  });
+
+  test('GET /api/meta บอกว่าเปิดโหมดทดสอบอยู่', async () => {
+    const res = await client().get('/api/meta');
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    assert.equal(res.data.testMode, true);
+    assert.equal(res.data.testMinSeconds, 10);
+  });
+
+  test('testSeconds ย่อเวลาเซสชันและติดธง test ตั้งแต่ตอนเริ่ม', async () => {
+    clock = MONDAY_IN_PERIOD_3;
+    const classId = makeClass('TEST-MODE1', 'ห้องโหมดทดสอบ 1');
+    const subjectId = makeSubject(classId, 'พลศึกษา');
+    const student = await registerStudent('testShort', 'TEST-MODE1');
+
+    const start = await student.post('/api/focus/start', { subjectId, testSeconds: 30 });
+    assert.equal(start.status, 200, JSON.stringify(start.data));
+    assert.equal(start.data.session.requiredSeconds, 30, 'ต้องใช้ค่าจาก testSeconds ไม่ใช่ focus_seconds ของวิชา');
+
+    const row = app.db.prepare('SELECT * FROM focus_sessions WHERE id = ?').get(start.data.session.id);
+    assert.equal(row.required_seconds, 30);
+    assert.ok(JSON.parse(row.flags).includes('test'), 'เซสชันทดสอบต้องติดธง test');
+
+    // /api/focus/auto ก็รับ testSeconds เหมือนกัน (แอป Android ยิงเส้นทางนี้)
+    clock += 1_000;
+    const auto = await student.post('/api/focus/auto', { subjectId, testSeconds: 10 });
+    assert.equal(auto.status, 200, JSON.stringify(auto.data));
+    assert.equal(auto.data.session.requiredSeconds, 10);
+    const autoRow = app.db.prepare('SELECT flags FROM focus_sessions WHERE id = ?').get(auto.data.session.id);
+    assert.ok(JSON.parse(autoRow.flags).includes('test'));
+  });
+
+  test('testSeconds นอกช่วง 10–600 วินาที ถูกปฏิเสธ 400', async () => {
+    clock = MONDAY_IN_PERIOD_3;
+    const classId = makeClass('TEST-MODE2', 'ห้องโหมดทดสอบ 2');
+    const subjectId = makeSubject(classId, 'การงาน');
+    const student = await registerStudent('testRange', 'TEST-MODE2');
+
+    for (const bogus of [5, 9999]) {
+      const res = await student.post('/api/focus/start', { subjectId, testSeconds: bogus });
+      assert.equal(res.status, 400, `testSeconds=${bogus} ต้องถูกปฏิเสธ: ${JSON.stringify(res.data)}`);
+      const auto = await student.post('/api/focus/auto', { subjectId, testSeconds: bogus });
+      assert.equal(auto.status, 400, `auto testSeconds=${bogus} ต้องถูกปฏิเสธ`);
+    }
+    assert.equal(
+      app.db.prepare('SELECT COUNT(*) AS n FROM focus_sessions WHERE subject_id = ?').get(subjectId).n,
+      0,
+      'คำขอที่ถูกปฏิเสธต้องไม่สร้างเซสชัน',
+    );
+  });
+
+  test('test/finish จ่ายรางวัลเหมือนโฟกัสครบจริง และเก็บธง test ไว้', async () => {
+    clock = MONDAY_IN_PERIOD_3;
+    const classId = makeClass('TEST-MODE3', 'ห้องโหมดทดสอบ 3');
+    const subjectId = makeSubject(classId, 'ศิลปะ');
+    const student = await registerStudent('testFinish', 'TEST-MODE3');
+    const userId = app.db.prepare('SELECT id FROM users WHERE username = ?').get('testfinish').id;
+
+    const start = await student.post('/api/focus/start', { subjectId, testSeconds: 30 });
+    assert.equal(start.status, 200, JSON.stringify(start.data));
+
+    clock += 2_000; // ไม่ต้องรอครบ 30 วินาทีจริง
+    const done = await student.post('/api/focus/test/finish', {});
+    assert.equal(done.status, 200, JSON.stringify(done.data));
+    assert.equal(done.data.ok, true);
+    assert.equal(done.data.reward.bottles, 1);
+    assert.equal(done.data.reward.treats, 1);
+    assert.equal(done.data.reward.subjectName, 'ศิลปะ');
+    assert.equal(done.data.today.subjectSessions, 1);
+    assert.equal(done.data.wallet.find((w) => w.subjectId === subjectId).bottles, 1);
+    assert.equal(done.data.streak.current, 1);
+    assert.ok(done.data.pet, 'ต้องคืนสถานะสัตว์เลี้ยงเหมือน /api/focus/complete');
+
+    const row = app.db.prepare('SELECT * FROM focus_sessions WHERE id = ?').get(start.data.session.id);
+    assert.equal(row.state, 'completed');
+    assert.equal(row.gap_seconds, 30, 'gap_seconds ต้องเท่ากับ required_seconds');
+    assert.equal(row.reward_bottles, 1);
+    assert.ok(JSON.parse(row.flags).includes('test'), 'ธง test ต้องไม่ถูกเขียนทับตอนจบเซสชัน');
+
+    const xp = app.db
+      .prepare('SELECT COALESCE(SUM(delta), 0) AS n FROM xp_ledger WHERE user_id = ? AND ref = ?')
+      .get(userId, row.id).n;
+    assert.equal(xp, 1);
+    const treats = app.db
+      .prepare('SELECT COUNT(*) AS n FROM treat_ledger WHERE user_id = ? AND ref = ?')
+      .get(userId, row.id).n;
+    assert.equal(treats, 1);
+    const audited = app.db
+      .prepare("SELECT COUNT(*) AS n FROM audit WHERE actor_id = ? AND action = 'focus.test_finish'")
+      .get(userId).n;
+    assert.equal(audited, 1);
+
+    const me = await student.get('/api/me');
+    assert.equal(me.data.wallets.find((w) => w.subjectId === subjectId).bottles, 1);
+  });
+
+  test('test/finish คืน 404 no_active_session เมื่อไม่มีเซสชันกำลังวิ่ง', async () => {
+    clock = MONDAY_IN_PERIOD_3;
+    const classId = makeClass('TEST-MODE4', 'ห้องโหมดทดสอบ 4');
+    makeSubject(classId, 'ประวัติศาสตร์');
+    const student = await registerStudent('testIdle', 'TEST-MODE4');
+
+    const res = await student.post('/api/focus/test/finish', {});
+    assert.equal(res.status, 404, JSON.stringify(res.data));
+    assert.equal(res.data.error.code, 'no_active_session');
+  });
+
+  test('test/cleanup ลบเฉพาะข้อมูลทดสอบของตัวเอง ไม่แตะของคนอื่น', async () => {
+    clock = MONDAY_IN_PERIOD_3;
+    const classId = makeClass('TEST-MODE5', 'ห้องโหมดทดสอบ 5');
+    const subjectId = makeSubject(classId, 'ดนตรี');
+    const mine = await registerStudent('testClean', 'TEST-MODE5');
+    const other = await registerStudent('testKeep', 'TEST-MODE5');
+    const myId = app.db.prepare('SELECT id FROM users WHERE username = ?').get('testclean').id;
+    const otherId = app.db.prepare('SELECT id FROM users WHERE username = ?').get('testkeep').id;
+
+    // นักเรียนอีกคนเก็บขวด "ของจริง" (ไม่ใช่โหมดทดสอบ) — ข้อมูลชุดนี้ต้องรอด
+    const real = await other.post('/api/focus/start', { subjectId });
+    assert.equal(real.status, 200, JSON.stringify(real.data));
+    clock += 600_000;
+    const realDone = await other.post('/api/focus/complete', { sessionId: real.data.session.id, hiddenMs: 600_000 });
+    assert.equal(realDone.data.ok, true, JSON.stringify(realDone.data));
+
+    // เจ้าของบัญชีนี้เก็บขวดด้วยโหมดทดสอบ 2 รอบ
+    for (let i = 0; i < 2; i++) {
+      const started = await mine.post('/api/focus/auto', { subjectId, testSeconds: 15 });
+      assert.equal(started.status, 200, JSON.stringify(started.data));
+      assert.equal(started.data.session.requiredSeconds, 15);
+      clock += 1_000;
+      assert.equal((await mine.post('/api/focus/test/finish', {})).status, 200);
+    }
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM focus_sessions WHERE user_id = ?').get(myId).n, 2);
+
+    const res = await mine.post('/api/focus/test/cleanup', {});
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    assert.deepEqual(res.data, { ok: true, sessions: 2, bottles: 2 });
+
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM focus_sessions WHERE user_id = ?').get(myId).n, 0);
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM xp_ledger WHERE user_id = ?').get(myId).n, 0);
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM treat_ledger WHERE user_id = ?').get(myId).n, 0);
+    const cleanupAudit = app.db
+      .prepare("SELECT COUNT(*) AS n FROM audit WHERE actor_id = ? AND action = 'focus.test_cleanup'")
+      .get(myId).n;
+    assert.equal(cleanupAudit, 1);
+
+    // ข้อมูลของนักเรียนอีกคนต้องอยู่ครบทุกแถว
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM focus_sessions WHERE user_id = ?').get(otherId).n, 1);
+    assert.equal(app.db.prepare('SELECT COALESCE(SUM(delta), 0) AS n FROM xp_ledger WHERE user_id = ?').get(otherId).n, 1);
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM treat_ledger WHERE user_id = ?').get(otherId).n, 1);
+    const otherMe = await other.get('/api/me');
+    assert.equal(otherMe.data.wallets.find((w) => w.subjectId === subjectId).bottles, 1);
+
+    // เรียกซ้ำตอนไม่มีข้อมูลทดสอบเหลือ = ไม่พัง และคืนศูนย์
+    const again = await mine.post('/api/focus/test/cleanup', {});
+    assert.deepEqual(again.data, { ok: true, sessions: 0, bottles: 0 });
+  });
+
+  test('ครูและแอดมินเรียกเส้นทางโหมดทดสอบไม่ได้ (403 นักเรียนเท่านั้น)', async () => {
+    const teacher = client();
+    assert.equal((await teacher.post('/api/auth/login', { username: 'teacher1', password: 'teacher1234' })).status, 200);
+    const admin = await adminClient();
+
+    for (const c of [teacher, admin]) {
+      for (const path of ['/api/focus/test/finish', '/api/focus/test/cleanup']) {
+        const res = await c.post(path, {});
+        assert.equal(res.status, 403, `${path}: ${JSON.stringify(res.data)}`);
+        assert.equal(res.data.error.code, 'forbidden');
+      }
     }
   });
 });

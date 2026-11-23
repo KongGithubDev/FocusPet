@@ -431,3 +431,35 @@ describe('student id roster', () => {
     assert.equal(res.data.error.code, 'roster_not_found');
   });
 });
+
+/**
+ * ไฟล์นี้รันแยกโปรเซสและ "ไม่ได้" ตั้ง env TEST_MODE จึงเป็นการทดสอบฝั่ง "ปิด" จริง
+ * (ฝั่ง "เปิด" อยู่ใน test/production.test.js ซึ่งตั้ง TEST_MODE=1 ก่อน import)
+ */
+describe('โหมดทดสอบปิดอยู่ (ไม่ได้ตั้ง TEST_MODE)', () => {
+  test('GET /api/meta รายงาน testMode: false', async () => {
+    const res = await client().get('/api/meta');
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    assert.equal(res.data.testMode, false);
+    assert.equal(res.data.testMinSeconds, 10);
+  });
+
+  test('เส้นทางโหมดทดสอบคืน 403 test_mode_off และ testSeconds ถูกมองข้าม', async () => {
+    const c = await registerStudent('testoff');
+
+    const finish = await c.post('/api/focus/test/finish', {});
+    assert.equal(finish.status, 403, JSON.stringify(finish.data));
+    assert.equal(finish.data.error.code, 'test_mode_off');
+
+    const cleanup = await c.post('/api/focus/test/cleanup', {});
+    assert.equal(cleanup.status, 403, JSON.stringify(cleanup.data));
+    assert.equal(cleanup.data.error.code, 'test_mode_off');
+
+    // ส่ง testSeconds มาตอนโหมดทดสอบปิด = ถูกมองข้ามเงียบ ๆ ไม่ใช่ข้อผิดพลาด
+    const start = await c.post('/api/focus/start', { subjectId: 2, testSeconds: 30 });
+    assert.equal(start.status, 200, JSON.stringify(start.data));
+    assert.equal(start.data.session.requiredSeconds, 600, 'ต้องใช้ focus_seconds ของวิชาตามปกติ');
+    const row = app.db.prepare('SELECT flags FROM focus_sessions WHERE id = ?').get(start.data.session.id);
+    assert.equal(row.flags, null, 'ต้องไม่ติดธง test');
+  });
+});

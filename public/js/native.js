@@ -52,11 +52,11 @@ export const screenState = {
    * เปิดโหมดอัตโนมัติ — ส่งที่อยู่เซิร์ฟเวอร์กับโทเคนให้ service ฝั่ง Android
    * จากนั้น service จะเริ่ม/จบเซสชันเองเมื่อนักเรียนปิดจอ แม้แอปจะถูกปิดไปแล้ว
    */
-  async arm({ baseUrl, token }) {
+  async arm({ baseUrl, token, testSeconds = 0 }) {
     const p = plugin();
     if (!p?.arm) return null;
     try {
-      return await p.arm({ baseUrl, token });
+      return await p.arm({ baseUrl, token, testSeconds });
     } catch {
       return null;
     }
