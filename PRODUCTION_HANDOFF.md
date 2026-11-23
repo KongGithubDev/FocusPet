@@ -23,6 +23,7 @@
 | HTTPS | ⚠️ มีไฟล์ตั้งค่าแล้ว ยังไม่ได้ติดตั้ง | `deploy/Caddyfile`, `deploy/cloudflared-config.yml` |
 | รันเป็น service ที่รีสตาร์ตเอง | ⚠️ มีสคริปต์แล้ว ยังไม่ได้ติดตั้งบนเครื่องจริง | `deploy/focuspet.service`, `deploy/install-windows-service.ps1` |
 | หนังสือยินยอมที่ลงนามแล้ว | ❌ ยังไม่ได้แจก | `docs/parental-consent.md` (พิมพ์แจกได้เลย) |
+| **เซิร์ฟเวอร์จริงบนอินเทอร์เน็ต** | ⚠️ รันอยู่แล้วแต่ยังเป็น HTTP | `http://168.222.20.95:3000` (Windows Server 2016) — ดูหัวข้อ 2.1 |
 
 **คำตัดสิน:** ใช้สอนได้จริงในวง LAN ของโรงเรียน · ก่อนเปิดให้เข้าจากบ้าน ต้องทำ **P1-1 (HTTPS)** และเก็บหนังสือยินยอมให้ครบก่อน
 
@@ -152,6 +153,42 @@ npm test
 
 > 🔐 `data/rotated-credentials.txt` และ `data/initial-credentials.txt` อยู่ใน `.gitignore`
 > **แจกรหัสให้เจ้าตัวแล้วลบไฟล์ทิ้ง**
+
+### 2.1 เซิร์ฟเวอร์ที่ติดตั้งไว้แล้ว (Windows Server 2016 · 168.222.20.95)
+
+| รายการ | ค่า |
+| --- | --- |
+| ที่อยู่ | `http://168.222.20.95:3000` (เข้าได้จากอินเทอร์เน็ต) |
+| โฟลเดอร์ | `C:ocuspet` · ฐานข้อมูล `C:ocuspet\datapp.db` · log `C:ocuspet\logs\` |
+| Node | v22.23.5 (ติดตั้งใหม่ทับ v18 เดิม) |
+| รันเป็น | Scheduled Task ชื่อ `FocusPet` (รันตอนบูต หน่วง 30 วินาที) + `FocusPet-Backup` ทุกวัน 22:00 |
+| เข้าไปจัดการ | `ssh Administrator@168.222.20.95` (ติดตั้งคีย์ของเครื่องพัฒนาไว้แล้วใน `administrators_authorized_keys`) |
+| บัญชีแอดมินของแอป | `admin` / รหัสจาก seed — **ต้องเปลี่ยนตอนล็อกอินครั้งแรก** |
+
+คำสั่งที่ใช้บ่อย (รันผ่าน ssh):
+
+```powershell
+Get-ScheduledTask FocusPet                     # ดูสถานะ
+Stop-ScheduledTask FocusPet; Start-ScheduledTask FocusPet    # รีสตาร์ต (ใช้หลังอัปโค้ด)
+Get-Content -Tail 50 C:ocuspet\logsocuspet-$(Get-Date -Format yyyyMMdd -ErrorAction SilentlyContinue).log
+cd C:ocuspet; npm run backup                  # สำรองเดี๋ยวนี้
+```
+
+อัปเดตโค้ดจากเครื่องพัฒนา:
+
+```bash
+git archive --format=zip -o /tmp/focuspet.zip HEAD
+scp /tmp/focuspet.zip Administrator@168.222.20.95:C:/Windows/Temp/focuspet.zip
+# แล้วบนเซิร์ฟเวอร์: หยุด task → ลบโฟลเดอร์ server/public/scripts/test/deploy/docs → Expand-Archive -Force → npm ci --omit=dev → start task
+```
+
+> ⚠️ **สามข้อที่ต้องแก้ก่อนให้นักเรียนใช้จริงบนเครื่องนี้**
+> 1. **ยังเป็น HTTP ล้วน** — รหัสผ่านและโทเคนวิ่งผ่านอินเทอร์เน็ตแบบไม่เข้ารหัส ต้องใส่ HTTPS ก่อน
+>    (ทางที่ง่ายที่สุด: Cloudflare Tunnel บนเซิร์ฟเวอร์เครื่องนี้ ไม่ต้องเปิดพอร์ตเพิ่ม และได้ใบรับรองฟรี)
+> 2. **`TEST_MODE=1` เปิดอยู่** (ตั้งไว้ที่ระดับเครื่อง) — ใครล็อกอินได้ก็ย่นรอบเหลือ 20 วินาทีและกด "จบรอบทันที" ได้
+>    ปิดด้วย `[Environment]::SetEnvironmentVariable('TEST_MODE','0','Machine')` แล้วรีสตาร์ต task
+> 3. **Windows Firewall โปรไฟล์ Public/Private ปิดอยู่** และพอร์ต `3389` (RDP), `445` (SMB), `22` เปิดสู่อินเทอร์เน็ต
+>    ควรจำกัดด้วย firewall ให้เหลือเท่าที่จำเป็นก่อนเก็บข้อมูลเด็กจริงไว้บนเครื่องนี้
 
 **สภาพแวดล้อม**
 
