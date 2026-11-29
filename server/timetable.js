@@ -44,7 +44,7 @@ export function buildFullTimetable(db, classId) {
     }
     return { day, name, short: DAY_SHORT[day], slots };
   });
-  return { school: 'ตารางทดสอบ (เต็มทุกเวลา)', klass: '', term: 'FULL_TIMETABLE', periods, days };
+  return { school: 'ตารางทดสอบ (เต็มทุกเวลา)', klass: '', term: 'นับเป็นคาบเรียนทุกเวลา', periods, days };
 }
 
 /** ตารางที่ระบบใช้จริงของห้องนี้: ตารางทดสอบ (ถ้าเปิด) หรือข้อมูลในฐานข้อมูล — คืน { data, updatedAt } หรือ null */

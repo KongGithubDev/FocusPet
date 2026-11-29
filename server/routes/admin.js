@@ -356,7 +356,7 @@ export default [
       const rows = ctx.db
         .prepare(
           `SELECT u.id, u.username, u.role, u.display_name, u.disabled, u.must_change_password, u.consent_at,
-                  u.created_at, u.password_changed_at, c.name AS class_name
+                  u.created_at, u.password_changed_at, u.class_id, c.name AS class_name
              FROM users u LEFT JOIN classes c ON c.id = u.class_id
             ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
             ORDER BY u.role, u.display_name LIMIT 500`,
@@ -368,6 +368,7 @@ export default [
           username: u.username,
           role: u.role,
           displayName: u.display_name,
+          classId: u.class_id,
           className: u.class_name,
           disabled: Boolean(u.disabled),
           mustChangePassword: Boolean(u.must_change_password),

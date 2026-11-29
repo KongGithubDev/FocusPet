@@ -87,6 +87,7 @@ export default [
           id: s.id,
           name: s.name,
           className: s.class_name,
+          teacherId: s.teacher_id,
           teacherName: s.teacher_name,
           pointsPerBottle: s.points_per_bottle,
           minBottles: s.min_bottles,
@@ -277,10 +278,13 @@ export default [
         if (existing) {
           if (existing.teacher_id && existing.teacher_id !== user.id) {
             const owner = ctx.db.prepare('SELECT display_name FROM users WHERE id = ?').get(existing.teacher_id);
-            const ownerActive = ctx.db.prepare('SELECT 1 AS ok FROM users WHERE id = ? AND disabled = 0').get(existing.teacher_id);
+            // เจ้าของเป็นครูที่ยังใช้งานอยู่เท่านั้นที่กันไว้ — วิชาที่ผู้ดูแลระบบถือไว้แทน (เช่น จาก seed) ครูรับไปได้
+            const ownerActive = ctx.db
+              .prepare("SELECT 1 AS ok FROM users WHERE id = ? AND disabled = 0 AND role = 'teacher'")
+              .get(existing.teacher_id);
             if (ownerActive) {
               throw conflict(
-                `วิชา${name} ของ ${klass.name} มีครู${owner?.display_name ?? 'ท่านอื่น'}ดูแลอยู่แล้ว ติดต่อผู้ดูแลระบบถ้าต้องการย้าย`,
+                `วิชา${name} ของ ${klass.name} มี${/^ครู/.test(owner?.display_name ?? '') ? '' : 'ครู'}${owner?.display_name ?? 'ท่านอื่น'}ดูแลอยู่แล้ว ติดต่อผู้ดูแลระบบถ้าต้องการย้าย`,
                 'subject_owned',
               );
             }

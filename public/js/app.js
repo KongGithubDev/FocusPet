@@ -216,8 +216,9 @@ function renderAuth() {
     renderAuth();
   });
   on('pick-species', (el) => {
+    // สลับแค่ปุ่มที่เลือก — ห้าม renderAuth() เพราะจะล้างทุกช่องที่กรอกไว้
     state.authSpecies = el.dataset.species;
-    renderAuth();
+    app.querySelectorAll('.species-option').forEach((b) => b.classList.toggle('active', b === el));
   });
   on('server-setup', () => {
     state.authMode = 'server';
@@ -235,7 +236,8 @@ function renderAuth() {
     const hint = form.querySelector('[data-roster-hint]');
     const setManual = (on) => {
       manual.hidden = !on;
-      for (const el of manual.querySelectorAll('input')) el.disabled = !on;
+      // ต้องปิด select ด้วย ไม่งั้นช่อง "ชั้น" ที่ซ่อนอยู่ (required) จะบล็อกการส่งฟอร์ม
+      for (const el of manual.querySelectorAll('input, select')) el.disabled = !on;
     };
     let timer;
 
@@ -244,6 +246,7 @@ function renderAuth() {
       if (!/^\d{5}$/.test(id)) {
         hit.hidden = true;
         setManual(true);
+        hint.textContent = 'พิมพ์รหัส 5 หลักจากบัตรนักเรียน';
         return;
       }
       try {
@@ -343,7 +346,7 @@ function renderPasswordChange({ forced = false, username = '' } = {}) {
         <h1>ตั้งรหัสผ่านใหม่</h1>
         <p>${
           forced
-            ? 'ครั้งแรกต้องเปลี่ยนรหัสผ่านที่ครูแจกให้ เป็นรหัสที่มีแค่คุณรู้'
+            ? 'ครั้งแรกต้องเปลี่ยนรหัสผ่านชั่วคราว เป็นรหัสที่มีแค่คุณรู้'
             : 'ตั้งรหัสผ่านใหม่สำหรับบัญชีของคุณ'
         }</p>
       </div>
@@ -358,7 +361,8 @@ function renderPasswordChange({ forced = false, username = '' } = {}) {
           <div class="field">
             <label for="newPassword">รหัสผ่านใหม่</label>
             <input id="newPassword" name="newPassword" type="password" autocomplete="new-password" required
-              minlength="6" placeholder="นักเรียน 6 ตัวขึ้นไป · ครู/แอดมิน 8 ตัว มีทั้งตัวอักษรและตัวเลข" />
+              minlength="6" placeholder="อย่างน้อย 6 ตัว" />
+            <p class="muted small">นักเรียน 6 ตัวขึ้นไป · ครู/แอดมิน 8 ตัวขึ้นไป มีทั้งตัวอักษรและตัวเลข</p>
           </div>
           <div class="field">
             <label for="confirmPassword">พิมพ์รหัสผ่านใหม่อีกครั้ง</label>
@@ -444,7 +448,7 @@ async function openTestSheet() {
       <div class="field">
         <label>ความยาวรอบสำหรับทดสอบ</label>
         <div class="test-presets">${presets}</div>
-        <p class="muted small">มีผลกับทั้งการกดเริ่มเองและโหมดอัตโนมัติ · เซิร์ฟเวอร์จำกัด 10–600 วินาที</p>
+        <p class="muted small">ใช้กับโหมดอัตโนมัติ · เซิร์ฟเวอร์จำกัด 10–600 วินาที</p>
       </div>
       <div class="sheet-actions">
         <button class="btn btn-mint btn-block" data-test="finish">⏭️ จบรอบนี้ทันที (ได้ขวดเลย)</button>
@@ -462,6 +466,7 @@ async function openTestSheet() {
           }
           toast(seconds ? `ตั้งรอบทดสอบเป็น ${seconds} วินาที` : 'กลับไปใช้เวลาจริงของวิชา', 'ok');
           close();
+          render({ silent: true }); // ให้แถบทดสอบบนหน้าแรกแสดงค่าใหม่ทันที
           openTestSheet();
         });
       }
@@ -739,6 +744,9 @@ async function enableAutoMode({ silent = false } = {}) {
   render({ silent: true });
 }
 
+/** "ครูสมศรี" — ไม่เติม "ครู" ซ้ำถ้าชื่อขึ้นต้นด้วยครูอยู่แล้ว */
+const teacherLabel = (name) => (!name ? 'ยังไม่มีครูดูแล' : /^(ครู|อ\.|อาจารย์)/.test(name) ? name : `ครู${name}`);
+
 /* -------------------------------------------------------------------- home */
 
 async function viewHome() {
@@ -853,7 +861,7 @@ async function viewHome() {
       ${
         recent.length
           ? recent.map(recentRow).join('')
-          : `<div class="empty-state"><span class="emoji">🌙</span>ยังไม่เคยเข้าสลีปโหมดเลย<br/>เริ่มรอบแรกกันเลย!</div>`
+          : `<div class="empty-state"><span class="emoji">🌙</span>ยังไม่เคยเก็บขวดเลย<br/>ปิดหน้าจอระหว่างคาบเรียน ระบบนับให้เอง</div>`
       }
     </div>`;
 
@@ -882,7 +890,7 @@ function walletCard(w) {
     <div class="wallet-top">
       <div class="wallet-name">
         <h3>${esc(w.name)}</h3>
-        <div class="teacher">${w.teacherName ? `ครู${esc(w.teacherName)}` : 'ยังไม่กำหนดครู'}</div>
+        <div class="teacher">${esc(teacherLabel(w.teacherName))}</div>
       </div>
       <div class="wallet-bottles">${bottleIcon(16)} ${w.bottles}<small>ขวด</small></div>
     </div>
@@ -1041,8 +1049,9 @@ async function viewTimetable() {
     return { html, activeTab: '/timetable' };
   }
   const now = thaiNow();
-  const isSchoolDay = now.day >= 1 && now.day <= 5;
-  const day = state.timetableDay ?? (isSchoolDay ? now.day : 1);
+  // วันนี้มีในตารางไหม (ตารางทดสอบมีครบ 7 วัน) — ไม่มีค่อยเปิดวันแรกของตาราง
+  const hasToday = tt.days.some((d) => d.day === now.day);
+  const day = state.timetableDay ?? (hasToday ? now.day : tt.days[0]?.day ?? 1);
   state.timetableDay = day;
 
   const today = tt.days.find((d) => d.day === day) ?? tt.days[0];
@@ -1077,8 +1086,10 @@ async function viewTimetable() {
 
   const html = `
     <div class="card tt-head">
-      <h2>${esc(tt.klass)}</h2>
-      <p class="muted">${esc(tt.school)}<br/>${esc(tt.room)} · ${esc(tt.term)}</p>
+      <h2>${esc(tt.klass || me.user.class?.name || 'ตารางเรียน')}</h2>
+      <p class="muted">${esc(tt.school ?? '')}${
+        [tt.room, tt.term].filter(Boolean).length ? `<br/>${[tt.room, tt.term].filter(Boolean).map(esc).join(' · ')}` : ''
+      }</p>
       <p class="muted small">${
         day === now.day && currentNo
           ? `กำลังเรียน ${TH_DAYS[day]} คาบ ${currentNo} — ${esc(periodOf(currentNo).label)}`
@@ -1103,8 +1114,8 @@ async function viewTimetable() {
       ${(() => {
         const lunch = tt.periods.find((p) => p.break) ?? tt.periods.find((p) => p.no === tt.breakPeriod);
         const note = lunch
-          ? `คาบ ${lunch.no} (${esc(lunch.label)}) พักกลางวัน — ช่วงนี้ยังเริ่มโฟกัสเก็บขวดได้ตามปกติ`
-          : 'เริ่มโฟกัสเก็บขวดได้ทุกคาบ รวมถึงช่วงพัก';
+          ? `คาบ ${lunch.no} (${esc(lunch.label)}) พักกลางวัน — ปิดจอช่วงนี้ยังเก็บขวดได้ตามปกติ`
+          : 'ปิดจอในคาบเรียน ขวดจะเข้าวิชาของคาบนั้นให้เอง';
         return `<p class="tt-foot">${note}${state.timetableFallback ? ' · (ตารางสำรองในเครื่อง — ต่อเซิร์ฟเวอร์เพื่อดูตารางห้องตัวเอง)' : ''}</p>`;
       })()}
     </div>`;
@@ -1606,7 +1617,7 @@ async function viewStaff() {
           (s) => `<button class="pick" data-action="open-subject" data-id="${s.id}">
             <span class="pick-emoji">📘</span>
             <span class="pick-main"><strong>${esc(s.name)}</strong>
-              <span>${esc(s.className)} · ครู${esc(s.teacherName ?? '—')} · ${s.students} คน</span></span>
+              <span>${esc(s.className)} · ${esc(teacherLabel(s.teacherName))} · ${s.students} คน</span></span>
             <span class="pick-side">${s.pending ? `<span class="badge pending">${s.pending} รอ</span>` : `${s.bottlesOut} 🍼`}</span>
           </button>`,
         )
@@ -1676,7 +1687,9 @@ async function decideRedemption(id, action) {
       </div>`,
     onMount(bodyEl, close) {
       bodyEl.querySelector('[data-action="confirm"]').addEventListener('click', async (e) => {
-        e.currentTarget.disabled = true;
+        // เก็บปุ่มไว้ก่อน await — หลัง await แล้ว e.currentTarget เป็น null
+        const btn = e.currentTarget;
+        btn.disabled = true;
         try {
           await api.decide(id, action, bodyEl.querySelector('[data-note]').value.trim() || undefined);
           close();
@@ -1684,7 +1697,9 @@ async function decideRedemption(id, action) {
           render();
         } catch (err) {
           toast(err.message, 'error');
-          e.currentTarget.disabled = false;
+          // คำขออาจถูกยกเลิก/ตัดสินไปแล้ว — ปิดหน้าต่างแล้วโหลดคิวใหม่
+          close();
+          render();
         }
       });
     },
@@ -1768,7 +1783,7 @@ async function openSubjectSheet(subjectId) {
   let tab = 'students';
   const sheet = openSheet({
     title: subject.name,
-    sub: `${subject.className} · ครู${subject.teacherName ?? '—'} · 1 ขวด = ${pointsText(subject.pointsPerBottle)} คะแนน`,
+    sub: `${subject.className} · ${teacherLabel(subject.teacherName)} · 1 ขวด = ${pointsText(subject.pointsPerBottle)} คะแนน`,
     body: '<div class="empty-state">กำลังโหลด…</div>',
   });
 
@@ -1883,21 +1898,66 @@ async function openSubjectSheet(subjectId) {
           <div class="field"><label>ขวดสูงสุดต่อวัน</label><input type="number" min="1" max="48" data-f="dailyCap" value="${subject.dailyCap}" /></div>
           <div class="field"><label>ขั้นต่ำในการแลก (ขวด)</label><input type="number" min="1" max="99" data-f="minBottles" value="${subject.minBottles}" /></div>
           <button class="btn btn-lilac btn-block" data-action="save-subject">บันทึกการตั้งค่า</button>
-          <p class="muted center">แก้คะแนนต่อขวดได้ที่ผู้ดูแลระบบ</p>`;
-        panel.querySelector('[data-action="save-subject"]').addEventListener('click', async (e) => {
-          e.currentTarget.disabled = true;
-          try {
-            await api.updateSubject(subjectId, {
-              focusSeconds: Number(panel.querySelector('[data-f="focusMinutes"]').value) * 60,
-              dailyCap: Number(panel.querySelector('[data-f="dailyCap"]').value),
-              minBottles: Number(panel.querySelector('[data-f="minBottles"]').value),
+          ${
+            state.me?.user?.role === 'admin'
+              ? `<div class="divider"></div>
+                <p class="muted small">ส่วนของผู้ดูแลระบบ</p>
+                <div class="field"><label>คะแนนต่อขวด</label><input type="number" min="0" max="1000" step="0.25" data-f="points" value="${subject.pointsPerBottle}" /></div>
+                <div class="field"><label>ครูผู้สอน</label><select data-f="teacher"><option value="">กำลังโหลด…</option></select></div>
+                <button class="btn btn-block" data-action="save-admin-subject">บันทึกคะแนน/ครูผู้สอน</button>`
+              : '<p class="muted center">แก้คะแนนต่อขวดและครูผู้สอนได้ที่ผู้ดูแลระบบ</p>'
+          }`;
+        const adminSave = panel.querySelector('[data-action="save-admin-subject"]');
+        if (adminSave) {
+          const sel = panel.querySelector('[data-f="teacher"]');
+          api
+            .adminUsers()
+            .then((res) => {
+              const staff = res.items.filter((u) => u.role !== 'student' && !u.disabled);
+              sel.innerHTML =
+                `<option value="">— ยังไม่มีครูดูแล —</option>` +
+                staff
+                  .map((u) => `<option value="${u.id}" ${u.id === subject.teacherId ? 'selected' : ''}>${esc(u.displayName)} (${esc(u.username)})</option>`)
+                  .join('');
+            })
+            .catch(() => {
+              sel.innerHTML = '<option value="">โหลดรายชื่อครูไม่ได้</option>';
             });
+          adminSave.addEventListener('click', async (e) => {
+            const btn = e.currentTarget;
+            const points = Number(panel.querySelector('[data-f="points"]').value);
+            if (!Number.isFinite(points) || points < 0 || points > 1000) return toast('คะแนนต่อขวดต้องเป็น 0–1000', 'error');
+            btn.disabled = true;
+            try {
+              await api.updateSubject(subjectId, { pointsPerBottle: points, teacherId: sel.value ? Number(sel.value) : null });
+              toast('บันทึกแล้ว', 'ok');
+              render();
+              closeSheet();
+            } catch (err) {
+              toast(err.message, 'error');
+              btn.disabled = false;
+            }
+          });
+        }
+        panel.querySelector('[data-action="save-subject"]').addEventListener('click', async (e) => {
+          const btn = e.currentTarget;
+          const val = (f) => Number(panel.querySelector(`[data-f="${f}"]`).value);
+          const minutes = val('focusMinutes');
+          const dailyCap = val('dailyCap');
+          const minBottles = val('minBottles');
+          // ตรวจในหน่วยที่ครูกรอก (นาที) ก่อนส่ง จะได้ข้อความที่อ่านเข้าใจ
+          if (!Number.isInteger(minutes) || minutes < 1 || minutes > 60) return toast('เวลาโฟกัสต้องเป็น 1–60 นาที', 'error');
+          if (!Number.isInteger(dailyCap) || dailyCap < 1 || dailyCap > 48) return toast('ขวดสูงสุดต่อวันต้องเป็น 1–48', 'error');
+          if (!Number.isInteger(minBottles) || minBottles < 1 || minBottles > 99) return toast('ขั้นต่ำในการแลกต้องเป็น 1–99 ขวด', 'error');
+          btn.disabled = true;
+          try {
+            await api.updateSubject(subjectId, { focusSeconds: minutes * 60, dailyCap, minBottles });
             toast('บันทึกแล้ว', 'ok');
             render();
             closeSheet();
           } catch (err) {
             toast(err.message, 'error');
-            e.currentTarget.disabled = false;
+            btn.disabled = false;
           }
         });
       }
@@ -1921,15 +1981,15 @@ async function viewAdmin() {
   const userRows = users.items
     .slice(0, 60)
     .map(
-      (u) => `<div class="row-item">
-        <div class="row-main">
+      (u) => `<div class="row-item" style="flex-wrap:wrap">
+        <div class="row-main" style="min-width:60%">
           <strong>${esc(u.displayName)}${u.disabled ? ' (ปิดใช้งาน)' : ''}</strong>
-          <span class="muted">${esc(u.username)} · ${esc(u.role)}${u.className ? ` · ${esc(u.className)}` : ''}${
+          <span class="muted">${esc(u.username)} · ${esc({ student: 'นักเรียน', teacher: 'ครู', admin: 'ผู้ดูแลระบบ' }[u.role] ?? u.role)}${u.className ? ` · ${esc(u.className)}` : ''}${
             u.mustChangePassword ? ' · ต้องเปลี่ยนรหัส' : ''
           }${u.role === 'student' && !u.consentAt ? ' · ยังไม่มีบันทึกความยินยอม' : ''}</span>
         </div>
         <div class="row-side" style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
-          <button class="btn btn-sm btn-ghost" data-action="user-edit" data-id="${u.id}" data-name="${esc(
+          <button class="btn btn-sm btn-ghost" data-action="user-edit" data-id="${u.id}" data-class="${u.classId ?? ''}" data-name="${esc(
             u.displayName,
           )}">แก้ชื่อ/ห้อง</button>
           <button class="btn btn-sm btn-ghost" data-action="user-reset" data-id="${u.id}">รีเซ็ตรหัส</button>
@@ -2096,8 +2156,10 @@ async function viewAdmin() {
           <input id="edit-name" maxlength="40" value="${esc(name)}" /></div>
         <div class="field"><label for="edit-class">ห้องเรียน</label>
           <select id="edit-class">
-            <option value="">— ไม่ระบุห้อง —</option>
-            ${data.classes.map((k) => `<option value="${k.id}">${esc(k.name)}</option>`).join('')}
+            <option value="" ${el.dataset.class ? '' : 'selected'}>— ไม่ย้ายห้อง —</option>
+            ${data.classes
+              .map((k) => `<option value="${k.id}" ${String(k.id) === el.dataset.class ? 'selected' : ''}>${esc(k.name)}</option>`)
+              .join('')}
           </select></div>
         <button class="btn btn-primary btn-block" data-save>บันทึก</button>`,
       onMount(body, close) {
