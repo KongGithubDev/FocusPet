@@ -272,9 +272,16 @@ function resolveAutoSubject(ctx, user, bodySubjectId = null) {
 
   if (!subjects.length) return { ...base, subject: null, source: 'none', reason: 'no_subjects', dailyCapLeft: 0 };
 
+  // อยู่ในคาบที่ตารางผูกกับวิชาในระบบ → ขวดต้องเข้าวิชานั้นเท่านั้น (เลือกวิชาอื่นไม่ได้)
+  const scheduled = current?.slot?.subjectId ? byId.get(current.slot.subjectId) : null;
+  if (scheduled) {
+    const hit = pick(scheduled, 'timetable');
+    if (hit) return { ...base, subject: hit.subject, source: 'timetable', reason: null, dailyCapLeft: hit.capLeft, locked: true };
+    return { ...base, subject: null, source: 'none', reason: 'daily_cap_reached', dailyCapLeft: 0, locked: true, lockedSubject: scheduled };
+  }
+
   const found =
     (bodySubjectId ? pick(byId.get(bodySubjectId), 'body') : null) ??
-    (current?.slot?.subjectId ? pick(byId.get(current.slot.subjectId), 'timetable') : null) ??
     pick(recentSubject(ctx, user.id, byId, roomLeft), 'recent') ??
     pick(
       subjects.find((s) => roomLeft(s) > 0),
@@ -297,6 +304,9 @@ function suggestView(resolved, { canAutoStart = true } = {}) {
     inClass: resolved.inClass,
     // โหมดอัตโนมัติเริ่มให้ตอนนี้ได้ไหม (นอกคาบเรียนจะเป็น false)
     canAutoStart: canAutoStart && Boolean(resolved.subject),
+    // true = ตอนนี้อยู่ในคาบตามตาราง ต้องโฟกัสวิชานี้เท่านั้น
+    locked: Boolean(resolved.locked),
+    lockedSubjectName: resolved.lockedSubject?.name ?? null,
     reason: resolved.reason,
   };
 }
@@ -316,6 +326,18 @@ export default [
         .prepare('SELECT * FROM subjects WHERE id = ? AND class_id = ? AND active = 1')
         .get(subjectId, user.classId);
       if (!subject) throw notFound('ไม่พบวิชานี้ในห้องเรียนของคุณ');
+
+      // ในคาบเรียนตามตาราง → ต้องเป็นวิชาของคาบนั้นเท่านั้น
+      const resolved = resolveAutoSubject(ctx, user);
+      if (resolved.locked) {
+        const scheduled = resolved.subject ?? resolved.lockedSubject;
+        if (scheduled.id !== subject.id) {
+          throw Object.assign(
+            conflict(`ตอนนี้เป็นคาบวิชา${scheduled.name} ขวดต้องเก็บเข้าวิชานี้`, 'timetable_subject'),
+            { details: { subjectId: scheduled.id, subjectName: scheduled.name } },
+          );
+        }
+      }
 
       return startSession(ctx, subject, { testSeconds: readTestSeconds(ctx) });
     },
