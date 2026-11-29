@@ -10,6 +10,12 @@ export class ApiError extends Error {
 /* ------------------------------------------------------------------ endpoint */
 
 const SERVER_KEY = 'focuspet.server';
+
+/**
+ * เซิร์ฟเวอร์ตั้งต้นของแอป Android — เปิดแอปครั้งแรกจะต่อที่นี่ทันทีโดยไม่ต้องกรอก
+ * (ยังเปลี่ยนได้จากปุ่ม "เซิร์ฟเวอร์: ..." ในหน้าเข้าสู่ระบบ)
+ */
+export const DEFAULT_SERVER = 'http://168.222.20.95:3000';
 const TOKEN_KEY = 'focuspet.token';
 
 let baseUrl = '';
@@ -48,8 +54,9 @@ export function normalizeBase(url) {
 }
 
 export const endpoint = {
-  load() {
-    baseUrl = normalizeBase(readStore(SERVER_KEY));
+  /** fallback = ที่อยู่ที่ใช้เมื่อยังไม่เคยตั้งเอง (แอป Android ใช้ DEFAULT_SERVER, เว็บใช้ origin ตัวเอง) */
+  load({ fallback = '' } = {}) {
+    baseUrl = normalizeBase(readStore(SERVER_KEY)) || normalizeBase(fallback);
     authToken = readStore(TOKEN_KEY);
   },
   get base() {

@@ -1,4 +1,4 @@
-import { api, ApiError, endpoint, normalizeBase, beacon } from './api.js';
+import { api, ApiError, endpoint, normalizeBase, beacon, DEFAULT_SERVER } from './api.js';
 import { isNative, screenState } from './native.js';
 import {
   esc,
@@ -26,7 +26,7 @@ import { privacyHtml } from './privacy.js';
 const app = document.getElementById('app');
 
 // ที่อยู่เซิร์ฟเวอร์ + โทเคน (แอป Android จะมีค่าของตัวเองใน localStorage)
-endpoint.load();
+endpoint.load({ fallback: isNative ? DEFAULT_SERVER : '' });
 
 const state = {
   me: null,
@@ -75,7 +75,7 @@ function renderServerSetup({ cancelable = false } = {}) {
           <div class="field">
             <label for="server">ที่อยู่เซิร์ฟเวอร์</label>
             <input id="server" name="server" inputmode="url" autocapitalize="none" spellcheck="false"
-              required placeholder="http://192.168.1.10:3000" value="${esc(endpoint.base)}" />
+              required placeholder="${esc(DEFAULT_SERVER)}" value="${esc(endpoint.base)}" />
             <p class="muted small">ถามครูผู้ดูแลระบบ · โทรศัพท์ต้องอยู่ใน Wi-Fi เดียวกับเซิร์ฟเวอร์</p>
           </div>
           <button class="btn btn-primary btn-block" type="submit">เชื่อมต่อ</button>
