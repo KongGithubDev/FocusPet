@@ -112,22 +112,25 @@ describe('auth', () => {
     assert.ok(me.data.wallets.every((w) => w.bottles === 0));
   });
 
-  test('rejects a wrong password and unknown class code', async () => {
+  test('rejects a wrong password; an unknown class is created on register', async () => {
     const c = client();
     const bad = await c.post('/api/auth/login', { username: 'alice', password: 'nope-nope' });
     assert.equal(bad.status, 401);
 
-    const noClass = await client().post('/api/auth/register', {
+    const ghost = client();
+    const reg = await ghost.post('/api/auth/register', {
       username: 'ghost',
       password: STRONG,
       displayName: 'โกสต์',
-      classCode: 'NOPE',
+      grade: 4,
+      room: 7,
       petName: 'ผี',
       species: 'cat',
       consent: true,
     });
-    assert.equal(noClass.status, 400);
-    assert.equal(noClass.data.error.code, 'class_not_found');
+    assert.equal(reg.status, 200, JSON.stringify(reg.data));
+    const me = await ghost.get('/api/me');
+    assert.equal(me.data.user.class.name, 'ม.4/7');
   });
 
   test('protected routes require login', async () => {
@@ -419,7 +422,7 @@ describe('student id roster', () => {
     assert.equal(login.status, 200);
   });
 
-  test('an unknown student id cannot register', async () => {
+  test('an unknown student id must give a name to register', async () => {
     const res = await client().post('/api/auth/register', {
       username: '99999',
       password: STRONG,
@@ -428,7 +431,8 @@ describe('student id roster', () => {
       consent: true,
     });
     assert.equal(res.status, 400);
-    assert.equal(res.data.error.code, 'roster_not_found');
+    assert.match(res.data.error.message, /ชื่อ/);
+    // 'roster_not_found');
   });
 });
 
@@ -461,5 +465,61 @@ describe('โหมดทดสอบปิดอยู่ (ไม่ได้�
     assert.equal(start.data.session.requiredSeconds, 600, 'ต้องใช้ focus_seconds ของวิชาตามปกติ');
     const row = app.db.prepare('SELECT flags FROM focus_sessions WHERE id = ?').get(start.data.session.id);
     assert.equal(row.flags, null, 'ต้องไม่ติดธง test');
+  });
+});
+
+describe('ฝั่งครู: เพิ่มวิชาเอง และรีเซ็ตรหัสนักเรียน', () => {
+  const teacher = (name) => {
+    const c = client();
+    return c.post('/api/auth/login', { username: name, password: 'teacher1234' }).then(() => c);
+  };
+
+  test('ครูเพิ่มวิชาให้ห้องใหม่ได้ และรับดูแลวิชาที่ยังไม่มีครู', async () => {
+    const t1 = await teacher('teacher1');
+    const created = await t1.post('/api/staff/subjects', { grade: 3, room: 2, name: 'ศิลปะ' });
+    assert.equal(created.status, 200, JSON.stringify(created.data));
+    assert.equal(created.data.created, true);
+    assert.equal(created.data.className, 'ม.3/2');
+    const overview = await t1.get('/api/staff/overview');
+    assert.ok(overview.data.subjects.some((s) => s.id === created.data.id));
+
+    // นักเรียนสมัครเข้าห้องใหม่ → ได้วิชาตั้งต้นที่ยังไม่มีครู
+    const kid = client();
+    const reg = await kid.post('/api/auth/register', {
+      username: 'newroomkid', password: '123456', displayName: 'เด็ก ห้องใหม่',
+      grade: 2, room: 9, petName: 'โมจิ', species: 'cat', consent: true,
+    });
+    assert.equal(reg.status, 200, JSON.stringify(reg.data));
+    const subjects = app.db
+      .prepare("SELECT s.name, s.teacher_id FROM subjects s JOIN classes c ON c.id = s.class_id WHERE c.code = 'M29'")
+      .all();
+    assert.ok(subjects.length >= 5);
+    assert.ok(subjects.every((s) => s.teacher_id === null));
+
+    const claimed = await t1.post('/api/staff/subjects', { grade: 2, room: 9, name: 'คณิตศาสตร์' });
+    assert.equal(claimed.status, 200, JSON.stringify(claimed.data));
+    assert.equal(claimed.data.created, false);
+
+    // ครูอีกคนรับวิชาเดียวกันซ้ำไม่ได้
+    const t2 = await teacher('teacher2');
+    const taken = await t2.post('/api/staff/subjects', { grade: 2, room: 9, name: 'คณิตศาสตร์' });
+    assert.equal(taken.status, 409);
+    assert.equal(taken.data.error.code, 'subject_owned');
+  });
+
+  test('ครูรีเซ็ตรหัสได้เฉพาะนักเรียนในห้องที่ตัวเองสอน', async () => {
+    const kidId = app.db.prepare("SELECT id FROM users WHERE username = 'newroomkid'").get().id;
+    const t2 = await teacher('teacher2');
+    const denied = await t2.post(`/api/staff/students/${kidId}/password`, {});
+    assert.equal(denied.status, 403);
+
+    const t1 = await teacher('teacher1');
+    const ok = await t1.post(`/api/staff/students/${kidId}/password`, {});
+    assert.equal(ok.status, 200, JSON.stringify(ok.data));
+    assert.ok(ok.data.temporaryPassword.length >= 8);
+
+    const login = await client().post('/api/auth/login', { username: 'newroomkid', password: ok.data.temporaryPassword });
+    assert.equal(login.status, 200);
+    assert.equal(login.data.mustChangePassword, true);
   });
 });

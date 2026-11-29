@@ -237,3 +237,45 @@ export function leaderboard(db, subjectId, now, limit = 20) {
     })),
   };
 }
+
+/** วิชาตั้งต้นของห้องใหม่ (ใช้ทั้ง seed และตอนนักเรียนสมัครเข้าห้องที่ยังไม่มีในระบบ) */
+export const DEFAULT_SUBJECTS = [
+  { name: 'ภาษาไทย', points: 0.5, min: 2, cap: 8 },
+  { name: 'คณิตศาสตร์', points: 0.5, min: 2, cap: 8 },
+  { name: 'วิทยาศาสตร์', points: 1, min: 1, cap: 8 },
+  { name: 'ภาษาอังกฤษ', points: 0.75, min: 1, cap: 6 },
+  { name: 'สังคมศึกษา', points: 0.5, min: 1, cap: 6 },
+];
+
+/**
+ * เพิ่มวิชาตั้งต้นให้ห้อง (ข้ามวิชาที่มีชื่อซ้ำ) — คืนจำนวนวิชาที่เพิ่ม
+ * วิชาที่สร้างแบบนี้ยัง "ไม่มีครูผู้สอน" ครูกด "เพิ่มวิชาที่ฉันสอน" ด้วยชื่อเดียวกันเพื่อรับไปดูแล
+ * (ระหว่างนั้นผู้ดูแลระบบเห็นและอนุมัติคำขอแลกคะแนนได้)
+ */
+export function addDefaultSubjects(db, classId, now = Date.now()) {
+  const has = db.prepare('SELECT 1 AS ok FROM subjects WHERE class_id = ? AND name = ?');
+  const insert = db.prepare(
+    `INSERT INTO subjects (class_id, name, teacher_id, points_per_bottle, min_bottles, focus_seconds, daily_cap, active, created_at)
+     VALUES (?, ?, NULL, ?, ?, 600, ?, 1, ?)`,
+  );
+  let added = 0;
+  for (const s of DEFAULT_SUBJECTS) {
+    if (has.get(classId, s.name)) continue;
+    insert.run(classId, s.name, s.points, s.min, s.cap, now);
+    added++;
+  }
+  return added;
+}
+
+/** ชั้น (ม.1–6) + ห้องที่ (1–99) → รหัส/ชื่อห้องรูปแบบเดียวกับทะเบียน เช่น M613 / ม.6/13 */
+export function classFromGradeRoom(grade, room) {
+  return { code: `M${grade}${room}`, name: `ม.${grade}/${room}` };
+}
+
+/** หาห้องจากรหัส ถ้าไม่มีให้สร้าง — คืน { id, created } (เรียกใน transaction) */
+export function ensureClass(db, { code, name }, now = Date.now()) {
+  const found = db.prepare('SELECT id FROM classes WHERE code = ?').get(code);
+  if (found) return { id: found.id, created: false };
+  const id = Number(db.prepare('INSERT INTO classes (name, code, created_at) VALUES (?, ?, ?)').run(name, code, now).lastInsertRowid);
+  return { id, created: true };
+}

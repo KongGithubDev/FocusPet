@@ -110,8 +110,8 @@ async function adminClient() {
 /* ------------------------------------------------------------ P0-1 รหัสผ่าน */
 
 describe('นโยบายรหัสผ่าน (P0-1)', () => {
-  test('รหัสผ่านตัวอย่างใช้สมัครไม่ได้', async () => {
-    for (const weak of ['student1234', 'admin12345', '12345678', 'abcdefgh']) {
+  test('รหัสผ่านนักเรียน: สั้นกว่า 6 ตัว / ตัวเดียวซ้ำ ใช้สมัครไม่ได้', async () => {
+    for (const weak of ['12345', 'aaaaaaa', '000000']) {
       const res = await client().post('/api/auth/register', {
         username: `weak${weak.slice(0, 3)}`,
         password: weak,
@@ -122,14 +122,15 @@ describe('นโยบายรหัสผ่าน (P0-1)', () => {
         consent: true,
       });
       assert.equal(res.status, 400, `${weak} ต้องถูกปฏิเสธ`);
-      assert.equal(res.data.error.code, 'weak_password');
     }
+    // ไม่ต้องมีทั้งตัวอักษรและตัวเลขแล้ว
+    await registerStudent('easypw', 'TEST-A', '123456');
   });
 
-  test('รหัสผ่านต้องไม่มีรหัสประจำตัวของตัวเองอยู่ข้างใน', async () => {
+  test('รหัสผ่านต้องไม่เหมือนรหัสประจำตัวของตัวเอง', async () => {
     const res = await client().post('/api/auth/register', {
       username: 'somchai9',
-      password: 'somchai9x1',
+      password: 'somchai9',
       displayName: 'สมชาย',
       classCode: 'TEST-A',
       petName: 'โมจิ',
@@ -165,7 +166,7 @@ describe('นโยบายรหัสผ่าน (P0-1)', () => {
     assert.equal(same.status, 400);
     assert.equal(same.data.error.code, 'password_reused');
 
-    const weak = await c.post('/api/auth/password', { currentPassword: STRONG, newPassword: 'student1234' });
+    const weak = await c.post('/api/auth/password', { currentPassword: STRONG, newPassword: '1111111' });
     assert.equal(weak.status, 400);
     assert.equal(weak.data.error.code, 'weak_password');
 
@@ -405,7 +406,7 @@ describe('ทะเบียนนักเรียนในฐานข้อ�
     }
   });
 
-  test('เมื่อทะเบียนในฐานข้อมูลมีข้อมูลแล้ว รหัสที่ไม่อยู่ในทะเบียนสมัครไม่ได้', async () => {
+  test('รหัสที่ไม่อยู่ในทะเบียน ต้องกรอกชื่อเองถึงจะสมัครได้', async () => {
     const res = await client().post('/api/auth/register', {
       username: '47651',
       password: STRONG,
@@ -414,10 +415,10 @@ describe('ทะเบียนนักเรียนในฐานข้อ�
       consent: true,
     });
     assert.equal(res.status, 400);
-    assert.equal(res.data.error.code, 'roster_not_found');
+    assert.match(res.data.error.message, /ชื่อ/);
   });
 
-  test('รหัสที่ไม่อยู่ในทะเบียนสมัครได้ เมื่อกรอกชื่อ-นามสกุลและรหัสห้องเอง', async () => {
+  test('รหัสที่ไม่อยู่ในทะเบียนสมัครได้ เมื่อกรอกชื่อ-นามสกุล ชั้น และห้องเอง', async () => {
     const c = client();
     const res = await c.post('/api/auth/register', {
       username: '47652',
@@ -433,18 +434,36 @@ describe('ทะเบียนนักเรียนในฐานข้อ�
     assert.equal(me.data.user.displayName, 'นักเรียน ย้ายเข้าใหม่');
     assert.equal(me.data.user.class.name, 'ม.6/1');
 
-    // ห้องที่ไม่มีในระบบยังสมัครไม่ได้
-    const noClass = await client().post('/api/auth/register', {
+    // เลือกชั้น/ห้องที่ยังไม่มีในระบบ → สร้างห้องให้เอง
+    const fresh = client();
+    const created = await fresh.post('/api/auth/register', {
       username: '47653',
-      password: STRONG,
-      displayName: 'นักเรียน ห้องผิด',
-      classCode: 'NOPE-99',
+      password: '123456',
+      displayName: 'นักเรียน ห้องใหม่',
+      grade: 5,
+      room: 12,
       petName: 'โมจิ',
       species: 'cat',
       consent: true,
     });
-    assert.equal(noClass.status, 400);
-    assert.equal(noClass.data.error.code, 'class_not_found');
+    assert.equal(created.status, 200, JSON.stringify(created.data));
+    const freshMe = await fresh.get('/api/me');
+    assert.equal(freshMe.data.user.class.name, 'ม.5/12');
+    assert.equal(app.db.prepare("SELECT COUNT(*) AS n FROM classes WHERE code = 'M512'").get().n, 1);
+
+    // ห้องที่มีอยู่แล้วต้องใช้ห้องเดิม ไม่สร้างซ้ำ
+    const again = await client().post('/api/auth/register', {
+      username: '47654',
+      password: '654321',
+      displayName: 'นักเรียน ห้องเดิม',
+      grade: 5,
+      room: 12,
+      petName: 'โมจิ',
+      species: 'cat',
+      consent: true,
+    });
+    assert.equal(again.status, 200, JSON.stringify(again.data));
+    assert.equal(app.db.prepare("SELECT COUNT(*) AS n FROM classes WHERE code = 'M512'").get().n, 1);
   });
 
   test('แอดมินดูและลบรายชื่อในทะเบียนได้', async () => {

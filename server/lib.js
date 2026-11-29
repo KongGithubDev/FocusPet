@@ -181,6 +181,21 @@ export function assertStrongPassword(password, { username, field = 'รหัส
   return pw;
 }
 
+/**
+ * นโยบายรหัสผ่านของนักเรียน (ผ่อนกว่าบัญชีครู/แอดมิน)
+ * กฎ: 6–128 ตัว, ไม่ใช่ตัวอักษรเดียวซ้ำทั้งหมด, ไม่ตรงกับชื่อผู้ใช้/รหัสประจำตัวของตัวเอง
+ */
+export const STUDENT_PASSWORD_MIN = 6;
+
+export function assertStudentPassword(password, { username, field = 'รหัสผ่าน' } = {}) {
+  const pw = str(password, { field, min: STUDENT_PASSWORD_MIN, max: 128, trim: false });
+  if (/^(.)\1+$/.test(pw)) throw bad('รหัสผ่านต้องไม่เป็นตัวอักษรเดิมซ้ำทั้งหมด', 'weak_password');
+  if (username && pw.toLowerCase() === String(username).toLowerCase()) {
+    throw bad('รหัสผ่านต้องไม่เหมือนรหัสประจำตัว', 'weak_password');
+  }
+  return pw;
+}
+
 /** รหัสผ่านชั่วคราวอ่านออกง่าย (ไม่มีตัวที่สับสน เช่น 0/O, 1/l) สำหรับครูแจกนักเรียน */
 export function randomPassword(length = 10) {
   const alphabet = 'abcdefghjkmnpqrstuvwxyzACDEFGHJKLMNPQRSTUVWXYZ';
