@@ -1074,6 +1074,53 @@ describe('โหมดทดสอบ: ย่อเวลาโฟกัสแ�
 
 /* ------------------------------------ โหมดอัตโนมัติต้องอยู่ในคาบเรียนเท่านั้น */
 
+describe('ตารางเรียน: ในคาบต้องเก็บขวดเข้าวิชาของคาบนั้นเท่านั้น', () => {
+  test('เลือกวิชาอื่นในคาบไม่ได้ ทั้งกดเอง (/start) และโหมดอัตโนมัติ (/auto)', async () => {
+    clock = MONDAY_IN_PERIOD_3;
+    const classId = makeClass('TEST-LOCK', 'ห้องล็อกวิชา');
+    const other = makeSubject(classId, 'สังคมศึกษา');
+    const math = makeSubject(classId, 'คณิตศาสตร์', { dailyCap: 1, focusSeconds: 60 });
+    const admin = await adminClient();
+    assert.equal((await admin.patch(`/api/admin/timetables/${classId}`, { timetable: autoTimetable(math) })).status, 200);
+    const student = await registerStudent('lockkid', 'TEST-LOCK');
+
+    const suggest = await student.get('/api/focus/suggest');
+    assert.equal(suggest.data.locked, true);
+    assert.equal(suggest.data.subjectId, math);
+
+    const wrong = await student.post('/api/focus/start', { subjectId: other });
+    assert.equal(wrong.status, 409);
+    assert.equal(wrong.data.error.code, 'timetable_subject');
+    assert.equal(wrong.data.error.details.subjectId, math);
+
+    const auto = await student.post('/api/focus/auto', { subjectId: other });
+    assert.equal(auto.status, 200, JSON.stringify(auto.data));
+    assert.equal(auto.data.session.subjectId, math, 'โหมดอัตโนมัติต้องไม่ใช้วิชาที่ส่งมาถ้าอยู่ในคาบ');
+    await student.post('/api/focus/cancel', { sessionId: auto.data.session.id, reason: 'ทดสอบ' });
+
+    // ครบโควตาวิชาของคาบแล้ว → ไม่ไหลไปเก็บวิชาอื่นแทน
+    const userId = app.db.prepare("SELECT id FROM users WHERE username = 'lockkid'").get().id;
+    app.db
+      .prepare(
+        `INSERT INTO focus_sessions (id, user_id, subject_id, state, started_at, last_beat_at, required_seconds, ended_at, reward_bottles)
+         VALUES ('lock-done', ?, ?, 'completed', ?, ?, 60, ?, 1)`,
+      )
+      .run(userId, math, clock - 120_000, clock - 120_000, clock - 30_000);
+    const capped = await student.get('/api/focus/suggest');
+    assert.equal(capped.data.subjectId, null);
+    assert.equal(capped.data.reason, 'daily_cap_reached');
+    assert.equal(capped.data.lockedSubjectName, 'คณิตศาสตร์');
+    const autoCapped = await student.post('/api/focus/auto', {});
+    assert.equal(autoCapped.status, 429);
+
+    // นอกคาบ → เลือกวิชาเองได้ตามปกติ
+    clock = Date.UTC(2027, 0, 4, 15, 0);
+    const free = await student.post('/api/focus/start', { subjectId: other });
+    assert.equal(free.status, 200, JSON.stringify(free.data));
+    await student.post('/api/focus/cancel', { sessionId: free.data.session.id, reason: 'ทดสอบ' });
+  });
+});
+
 describe('ตารางเรียน: เลยเวลาคาบไปไม่นานยังนับวิชาตามตาราง', () => {
   test('ช่วงเปลี่ยนคาบ / หลังหมดคาบไม่นาน ยังได้วิชาจากตาราง ส่วนเลยนานแล้วไม่นับ', async () => {
     const classId = makeClass('TEST-GRACE', 'ห้องเลยเวลา');

@@ -651,10 +651,9 @@ function autoCard(auto, me) {
 
   if (!armed) {
     return `<div class="card auto-card">
-      <div class="card-title"><h2>โหมดอัตโนมัติ</h2><span class="sub">แนะนำ</span></div>
-      <p class="muted">เปิดครั้งเดียว แล้ว <strong>ไม่ต้องกดเริ่มอีกเลย</strong> —
-        แค่ปิดหน้าจอระหว่างคาบเรียน ระบบจะเริ่มนับ ${minutes} นาทีให้เอง
-        ทำงานต่อแม้ปิดแอปหรือปิดจอ และเลือกวิชาจากตารางเรียนให้อัตโนมัติ</p>
+      <div class="card-title"><h2>โหมดอัตโนมัติ</h2><span class="sub">ยังไม่ทำงาน</span></div>
+      <p class="muted">ต้องเปิดโหมดนี้ถึงจะเก็บขวดได้ — แค่ปิดหน้าจอระหว่างคาบเรียน ระบบนับ ${minutes} นาทีให้เอง
+        และขวดจะเข้าวิชาตามตารางเรียนของคาบนั้น</p>
       ${auto?.lastResult ? `<p class="muted small">ล่าสุด: ${esc(auto.lastResult)}</p>` : ''}
       <button class="btn btn-primary btn-block" data-action="auto-on">⚡ เปิดโหมดอัตโนมัติ</button>
     </div>`;
@@ -672,7 +671,7 @@ function autoCard(auto, me) {
         ? counting
           ? `กำลังนับอยู่${auto.subjectName ? ` · วิชา${esc(auto.subjectName)}` : ''} — ปิดจอต่ออีกประมาณ ${leftMinutes} นาที`
           : `มีรอบค้างอยู่${auto.subjectName ? ` · วิชา${esc(auto.subjectName)}` : ''} — ปิดจอเพื่อนับต่อ`
-        : `ปิดหน้าจอได้เลย ระบบจะเริ่มนับให้เอง (${minutes} นาที = 1 ขวด)`
+        : `ปิดหน้าจอได้เลย ระบบจะเริ่มนับให้เอง (${minutes} นาที = 1 ขวด · เข้าวิชาตามตารางเรียน)`
     }</p>
     ${auto?.lastResult ? `<p class="muted small">ล่าสุด: ${esc(auto.lastResult)}</p>` : ''}
     ${
@@ -683,15 +682,21 @@ function autoCard(auto, me) {
     }
     <div class="pet-actions">
       <button class="btn btn-ghost" data-action="auto-battery">🔋 ตั้งค่าแบตเตอรี่</button>
-      <button class="btn btn-ghost" data-action="auto-off">ปิดโหมดอัตโนมัติ</button>
     </div>
   </div>`;
 }
 
-async function enableAutoMode() {
+const AUTO_TIPS_KEY = 'focuspet.autoTipsSeen';
+
+/**
+ * เปิดโหมดอัตโนมัติ — แอป Android ใช้โหมดนี้เป็นทางเดียวในการเก็บขวด
+ * หน้าแรกเรียกให้เองทุกครั้งที่ยังไม่เปิด (เช่น ล็อกอินครั้งแรก หรือระบบปิด service ไป)
+ * `silent` = ไม่โชว์ toast/คำแนะนำซ้ำ ถ้าเคยเห็นแล้ว
+ */
+async function enableAutoMode({ silent = false } = {}) {
   const token = storedToken();
   if (!endpoint.base || !token) {
-    toast('ต้องต่อเซิร์ฟเวอร์และเข้าสู่ระบบก่อน', 'error');
+    if (!silent) toast('ต้องต่อเซิร์ฟเวอร์และเข้าสู่ระบบก่อน', 'error');
     return;
   }
   await screenState.requestNotificationPermission();
@@ -701,6 +706,17 @@ async function enableAutoMode() {
     return;
   }
   state.auto = res;
+  let tipsSeen = false;
+  try {
+    tipsSeen = localStorage.getItem(AUTO_TIPS_KEY) === '1';
+    localStorage.setItem(AUTO_TIPS_KEY, '1');
+  } catch {
+    /* ignore */
+  }
+  if (silent && tipsSeen) {
+    render({ silent: true });
+    return;
+  }
   vibrate(20);
   toast('เปิดโหมดอัตโนมัติแล้ว ปิดจอได้เลย', 'ok');
   openSheet({
@@ -718,13 +734,6 @@ async function enableAutoMode() {
       body.querySelector('[data-tips-close]').addEventListener('click', close);
     },
   });
-  render({ silent: true });
-}
-
-async function disableAutoMode() {
-  const res = await screenState.disarm();
-  state.auto = res ?? { armed: false };
-  toast('ปิดโหมดอัตโนมัติแล้ว กลับไปกดเริ่มเองตามปกติ', 'ok');
   render({ silent: true });
 }
 
@@ -746,6 +755,10 @@ async function viewHome() {
   // (arm ซ้ำปลอดภัย — service แค่รับค่าใหม่ ไม่รีเซ็ตรอบที่กำลังนับอยู่)
   if (autoArmed && endpoint.base && storedToken()) {
     screenState.arm({ baseUrl: endpoint.base, token: storedToken(), testSeconds: testSeconds() });
+  } else if (screenState.autoAvailable() && !state.autoTried && endpoint.base && storedToken()) {
+    // โหมดอัตโนมัติเป็นทางเดียวในการเก็บขวด → เปิดให้เองเลย (ลองครั้งเดียวต่อการเปิดแอป กันวนซ้ำ)
+    state.autoTried = true;
+    setTimeout(() => enableAutoMode({ silent: true }), 0);
   }
 
   const active = hs.session
@@ -804,12 +817,11 @@ async function viewHome() {
     ${active}
     ${autoCard(auto, me)}
     ${
-      hs.session || autoArmed
+      screenState.autoAvailable()
         ? ''
-        : `<div class="focus-cta">
-            <p>แตะ แล้วปิดหน้าจอโทรศัพท์ทิ้งไว้ ${Math.round((me.rules.focusSeconds ?? 600) / 60)} นาที → ได้ 1 ขวด XP</p>
-            <button class="btn btn-primary" data-action="start-focus">🌙 เริ่มโฟกัส ${Math.round((me.rules.focusSeconds ?? 600) / 60)} นาที</button>
-          </div>`
+        : `<div class="card"><div class="empty-state"><span class="emoji">📱</span>
+            เก็บขวด XP ได้ผ่าน <strong>แอป FocusPet บน Android</strong> เท่านั้น<br/>
+            เปิดแอปครั้งเดียว แล้วปิดหน้าจอระหว่างคาบเรียน ระบบนับให้เอง</div></div>`
     }
 
     <div class="section-head">
@@ -836,10 +848,8 @@ async function viewHome() {
   actions = {};
   on('feed', () => feedPet());
   on('pat', () => patPet());
-  on('start-focus', () => openSubjectPicker());
   on('test-menu', () => openTestSheet());
   on('auto-on', () => enableAutoMode());
-  on('auto-off', () => disableAutoMode());
   on('auto-battery', () => screenState.openBatterySettings());
   on('auto-notify', async () => {
     await screenState.requestNotificationPermission();
@@ -851,11 +861,6 @@ async function viewHome() {
   on('rename-pet', () => openRename(pet.name));
   on('logout', () => logout());
   on('nav', (el) => go(el.dataset.path));
-  on('pick-subject', async (el) => {
-    const chosen = wallets.find((w) => String(w.subjectId) === el.dataset.id);
-    closeSheet();
-    if (chosen) await startFocus(chosen);
-  });
 
   return { html, activeTab: '/home' };
 }
@@ -1171,53 +1176,6 @@ async function viewRank() {
 }
 
 /* -------------------------------------------------------------- focus flow */
-
-function openSubjectPicker() {
-  const wallets = state.me?.wallets ?? [];
-  const actionable = wallets.filter((w) => w.available < 999);
-  openSheet({
-    title: 'เลือกวิชาที่จะโฟกัส',
-    sub: 'ขวด XP จะถูกบันทึกเข้าวิชาที่เลือก (แยกกันไม่รวมกัน)',
-    body: `
-      <div class="pick-list">
-        ${
-          actionable
-            .map(
-              (w) => `<button class="pick" data-action="pick-subject" data-id="${w.subjectId}">
-                <span class="pick-emoji">${bottleIcon(22)}</span>
-                <span class="pick-main"><strong>${esc(w.name)}</strong>
-                  <span>${Math.round(w.focusSeconds / 60)} นาที = 1 ขวด · สะสมได้ ${w.lifetime} ขวด</span></span>
-                <span class="pick-side">${w.bottles} 🍼</span>
-              </button>`,
-            )
-            .join('') || '<div class="empty-state">ยังไม่มีวิชา</div>'
-        }
-      </div>
-      <div class="spacer"></div>
-      <p class="muted center">ปิดหน้าจอโทรศัพท์ทิ้งไว้ 10 นาที · ถ้าเปิดขึ้นมาก่อน ขวดจะแตกและเริ่มนับใหม่</p>`,
-  });
-}
-
-on('pick-subject', async (el) => {
-  const subject = (state.me?.wallets ?? []).find((w) => String(w.subjectId) === el.dataset.id);
-  closeSheet();
-  if (subject) await startFocus(subject);
-});
-
-async function startFocus(subject) {
-  let session;
-  try {
-    const res = await api.startFocus(subject.subjectId, testSeconds());
-    session = { ...res.session, subjectName: subject.name, bottlesToday: res.bottlesTodayForSubject, dailyCap: res.dailyCap };
-  } catch (err) {
-    toast(err.message, 'error');
-    return;
-  }
-  state.homeState = { session };
-  state.nativeHandled = session.id;
-  vibrate(18);
-  showSleepScreen(session);
-}
 
 function showSleepScreen(session, { resume = false } = {}) {
   const requiredMs = session.requiredSeconds * 1000;
@@ -2222,12 +2180,15 @@ async function doLogout() {
   } catch {
     /* ignore */
   }
+  // ปิด service อัตโนมัติด้วย ไม่งั้นมันจะถือโทเคนเก่าของบัญชีที่ออกไปแล้ว (ล็อกอินใหม่จะเปิดให้เอง)
+  if (screenState.autoAvailable()) await screenState.disarm().catch(() => null);
   endpoint.setToken('');
   state.me = null;
   state.homeState = {};
   state.timetable = null;
   state.timetableLoaded = false;
   state.timetableDay = null;
+  state.autoTried = false;
   clearOverlays();
   location.hash = '';
   renderAuth();
