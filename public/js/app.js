@@ -808,6 +808,11 @@ async function viewHome() {
     </div>
 
     ${
+      state.meta?.fullTimetable
+        ? '<div class="test-banner">🧪 ตารางเรียนทดสอบ: นับเป็นคาบเรียนทุกเวลา วิชาวนตามคาบ</div>'
+        : ''
+    }
+    ${
       state.meta?.testMode
         ? `<div class="test-banner">🧪 โหมดทดสอบเปิดอยู่${
             testSeconds() ? ` · รอบละ ${testSeconds()} วินาที` : ' · ใช้เวลาจริงของวิชา'

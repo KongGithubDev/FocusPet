@@ -7,6 +7,7 @@
 import { bad, conflict, forbidden, notFound, int, str, hashPassword, randomPassword } from '../lib.js';
 import { destroyUserSessions } from '../session.js';
 import { STUDENT_ID, upsertRosterEntry, rosterClasses } from '../roster.js';
+import { effectiveTimetable } from '../timetable.js';
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -121,11 +122,12 @@ export default [
       if (!classId) return { timetable: null, class: null };
       const klass = ctx.db.prepare('SELECT id, name, code FROM classes WHERE id = ?').get(classId);
       if (!klass) throw notFound('ไม่พบห้องเรียนนี้');
-      const row = ctx.db.prepare('SELECT data, updated_at FROM timetables WHERE class_id = ?').get(classId);
+      const tt = effectiveTimetable(ctx.db, classId);
       return {
         class: { id: klass.id, name: klass.name, code: klass.code },
-        updatedAt: row?.updated_at ?? null,
-        timetable: row ? JSON.parse(row.data) : null,
+        updatedAt: tt?.updatedAt ?? null,
+        timetable: tt?.data ?? null,
+        ...(tt?.test ? { testTimetable: true } : {}),
       };
     },
   ],
