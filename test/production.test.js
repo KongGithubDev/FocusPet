@@ -1074,6 +1074,38 @@ describe('โหมดทดสอบ: ย่อเวลาโฟกัสแ�
 
 /* ------------------------------------ โหมดอัตโนมัติต้องอยู่ในคาบเรียนเท่านั้น */
 
+describe('ตารางเรียนทดสอบเต็มทุกเวลา (FULL_TIMETABLE=1)', () => {
+  test('ทุกเวลาเป็นคาบเรียน วิชามาจากตาราง และปิดแล้วกลับเป็นตารางจริง', async () => {
+    const classId = makeClass('TEST-FULL', 'ห้องตารางเต็ม');
+    const a = makeSubject(classId, 'วิชาเอ');
+    const b = makeSubject(classId, 'วิชาบี');
+    const student = await registerStudent('fullkid', 'TEST-FULL');
+
+    process.env.FULL_TIMETABLE = '1';
+    try {
+      for (const [h, m] of [[0, 0], [3, 30], [12, 0], [23, 59]]) {
+        clock = Date.UTC(2027, 0, 9, h, m) - 7 * 3600_000; // เวลาไทย h:m วันเสาร์
+        const res = await student.get('/api/focus/suggest');
+        assert.equal(res.status, 200, JSON.stringify(res.data));
+        assert.equal(res.data.inClass, true, `${h}:${m} ต้องอยู่ในคาบ`);
+        assert.equal(res.data.locked, true);
+        assert.equal(res.data.source, 'timetable');
+        assert.ok([a, b].includes(res.data.subjectId));
+      }
+      const tt = await student.get('/api/timetable');
+      assert.equal(tt.data.testTimetable, true);
+      assert.equal(tt.data.timetable.days.length, 7);
+      assert.equal((await student.get('/api/meta')).data.fullTimetable, true);
+    } finally {
+      delete process.env.FULL_TIMETABLE;
+    }
+
+    const off = await student.get('/api/focus/suggest');
+    assert.equal(off.data.inClass, false);
+    assert.equal(off.data.locked, false);
+  });
+});
+
 describe('ตารางเรียน: ในคาบต้องเก็บขวดเข้าวิชาของคาบนั้นเท่านั้น', () => {
   test('เลือกวิชาอื่นในคาบไม่ได้ ทั้งกดเอง (/start) และโหมดอัตโนมัติ (/auto)', async () => {
     clock = MONDAY_IN_PERIOD_3;

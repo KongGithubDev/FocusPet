@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { HttpError, bad, conflict, notFound, forbidden, int, str, oneOf, tooMany } from '../lib.js';
 import { RULES, loadPet, walletRows, streakFor, sessionsToday } from '../game.js';
 import { dayKey, TZ_OFFSET_MINUTES } from '../db.js';
+import { effectiveTimetable } from '../timetable.js';
 
 /* ------------------------------------------------------- โหมดทดสอบ (สวิตช์) */
 
@@ -180,18 +181,12 @@ export const PERIOD_GRACE_MINUTES = (() => {
 
 /** ห้องนี้มีตารางเรียนในระบบแล้วหรือยัง */
 function hasTimetable(ctx, classId) {
-  return Boolean(ctx.db.prepare('SELECT 1 AS ok FROM timetables WHERE class_id = ?').get(classId));
+  return Boolean(effectiveTimetable(ctx.db, classId));
 }
 
 function currentPeriod(ctx, classId) {
-  const row = ctx.db.prepare('SELECT data FROM timetables WHERE class_id = ?').get(classId);
-  if (!row) return null;
-  let data;
-  try {
-    data = JSON.parse(row.data);
-  } catch {
-    return null;
-  }
+  const data = effectiveTimetable(ctx.db, classId)?.data;
+  if (!data) return null;
   const { weekday, minutes } = schoolClock(ctx.now);
   const periods = (Array.isArray(data?.periods) ? data.periods : [])
     .map((p) => ({ p, start: minutesOfDay(p?.start), end: minutesOfDay(p?.end) }))

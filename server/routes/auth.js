@@ -14,6 +14,7 @@ import {
 import { createSession, destroySession, destroyUserSessions, COOKIE_NAME } from '../session.js';
 import { SPECIES_IDS, addDefaultSubjects, classFromGradeRoom, ensureClass } from '../game.js';
 import { lookupStudent } from '../roster.js';
+import { fullTimetableEnabled } from '../timetable.js';
 // อ่านสวิตช์โหมดทดสอบจากที่เดียว (server/routes/focus.js) ไม่อ่าน env ซ้ำสองที่
 import { TEST_MODE, TEST_MIN_SECONDS } from './focus.js';
 
@@ -190,6 +191,8 @@ export default [
         // แอปใช้ค่านี้ตัดสินว่าจะโชว์เมนู "โหมดทดสอบ" หรือไม่
         testMode: TEST_MODE,
         testMinSeconds: TEST_MIN_SECONDS,
+        // ตารางเรียนทดสอบ "เต็มทุกเวลา" (FULL_TIMETABLE=1)
+        fullTimetable: fullTimetableEnabled(),
         classes: classes.map((c) => ({ name: c.name, code: c.code })),
       };
     },

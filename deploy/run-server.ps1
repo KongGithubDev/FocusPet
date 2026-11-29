@@ -79,6 +79,8 @@ $env:LOG_REQUESTS = '0'
 $env:TRUST_PROXY = '0'
 # โดเมนเพิ่มเติมที่อนุญาตให้เรียก API ข้ามโดเมน (แอป Android ใช้ https://localhost อยู่แล้ว)
 # $env:ALLOWED_ORIGINS = 'https://focuspet.example.com'
+# ช่วงทดสอบระบบ: ตารางเรียนเต็มทุกเวลา (ทุกเวลานับเป็นคาบ วิชาวนตามคาบ) — ใช้งานจริงกับนักเรียนให้เปลี่ยนเป็น '0'
+$env:FULL_TIMETABLE = '1'
 
 # ---- 2) สร้างโฟลเดอร์ที่จำเป็น ----------------------------------------------
 foreach ($dir in @($logDir, $dataDir, $backupDir)) {
