@@ -1,5 +1,5 @@
 import { bad, conflict, forbidden, notFound, int, num, str, round2 } from '../lib.js';
-import { RULES, SPECIES, loadPet, walletRows, streakFor, sessionsToday, leaderboard, levelFromMinutes } from '../game.js';
+import { RULES, SPECIES, loadPet, boostPet, walletRows, streakFor, sessionsToday, leaderboard, levelFromMinutes } from '../game.js';
 
 function subjectForUser(ctx, subjectId) {
   const user = ctx.requireStudent();
@@ -173,9 +173,7 @@ export default [
       if (pet.treats < 1) throw conflict('ขนมหมดแล้ว! ไปนอนหลับเก็บขวดเพิ่มก่อนนะ', 'no_treats');
       ctx.tx(() => {
         ctx.db.prepare('INSERT INTO treat_ledger (user_id, delta, reason, created_at) VALUES (?, -1, ?, ?)').run(user.id, 'feed', ctx.now);
-        ctx.db
-          .prepare('UPDATE pets SET fullness = MIN(100, fullness + ?), happiness = MIN(100, happiness + ?), decays_at = ? WHERE user_id = ?')
-          .run(RULES.feedFullness, RULES.feedHappiness, ctx.now, user.id);
+        boostPet(ctx.db, user.id, ctx.now, { fullness: RULES.feedFullness, happiness: RULES.feedHappiness });
       });
       return { ok: true, pet: loadPet(ctx.db, user.id, ctx.now) };
     },
@@ -194,9 +192,7 @@ export default [
         throw conflict('ใจดีเกินไปแล้ว! ให้เขาหายใจก่อนนะ', 'pat_cooldown');
       }
       ctx.tx(() => {
-        ctx.db
-          .prepare('UPDATE pets SET happiness = MIN(100, happiness + ?), decays_at = ? WHERE user_id = ?')
-          .run(RULES.patHappiness, ctx.now, user.id);
+        boostPet(ctx.db, user.id, ctx.now, { happiness: RULES.patHappiness });
         ctx.audit(user.id, 'pet.pat', {});
       });
       return { ok: true, pet: loadPet(ctx.db, user.id, ctx.now) };

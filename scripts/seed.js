@@ -86,7 +86,8 @@ const homeroomId = tx(db, () => {
   );
   for (const s of ROOM_SUBJECTS) {
     if (has.get(klass.id, s.name)) continue;
-    insert.run(klass.id, s.name, teacher?.id ?? adminId, s.points, s.min, s.cap, now);
+    // ยังไม่มีครู → ปล่อยว่างไว้ให้ครูกด "เพิ่มวิชาที่ฉันสอน" รับไปดูแล (แอดมินยังเห็นและอนุมัติได้)
+    insert.run(klass.id, s.name, teacher?.id ?? null, s.points, s.min, s.cap, now);
     console.log(`• เพิ่มวิชา ${s.name} ให้ ${ROSTER_CLASS.name}`);
   }
   return klass.id;

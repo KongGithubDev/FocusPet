@@ -507,18 +507,27 @@ describe('ฝั่งครู: เพิ่มวิชาเอง และ�
     assert.equal(taken.data.error.code, 'subject_owned');
   });
 
-  test('ครูรีเซ็ตรหัสได้เฉพาะนักเรียนในห้องที่ตัวเองสอน', async () => {
+  test('ครูรีเซ็ตรหัสได้เฉพาะห้องที่ผู้ดูแลระบบมอบหมาย (วิชาที่เพิ่ม/รับเองไม่นับ)', async () => {
+    // newroomkid อยู่ M29 ซึ่ง teacher1 "รับดูแลเอง" → ห้ามรีเซ็ต (กันครูเพิ่มวิชาเข้าห้องไหนก็ได้แล้วยึดบัญชี)
     const kidId = app.db.prepare("SELECT id FROM users WHERE username = 'newroomkid'").get().id;
-    const t2 = await teacher('teacher2');
-    const denied = await t2.post(`/api/staff/students/${kidId}/password`, {});
-    assert.equal(denied.status, 403);
-
     const t1 = await teacher('teacher1');
-    const ok = await t1.post(`/api/staff/students/${kidId}/password`, {});
+    const selfJoined = await t1.post(`/api/staff/students/${kidId}/password`, {});
+    assert.equal(selfJoined.status, 403);
+    const t2 = await teacher('teacher2');
+    assert.equal((await t2.post(`/api/staff/students/${kidId}/password`, {})).status, 403);
+
+    // ห้อง TEST-A: teacher1 ได้รับมอบหมายวิชาจากผู้ดูแลระบบ → รีเซ็ตได้
+    const kid = client();
+    const reg = await kid.post('/api/auth/register', {
+      username: 'resetkid', password: '123456', displayName: 'เด็ก รีเซ็ต',
+      classCode: 'TEST-A', petName: 'โมจิ', species: 'cat', consent: true,
+    });
+    assert.equal(reg.status, 200, JSON.stringify(reg.data));
+    const resetId = app.db.prepare("SELECT id FROM users WHERE username = 'resetkid'").get().id;
+    const ok = await t1.post(`/api/staff/students/${resetId}/password`, {});
     assert.equal(ok.status, 200, JSON.stringify(ok.data));
     assert.ok(ok.data.temporaryPassword.length >= 8);
-
-    const login = await client().post('/api/auth/login', { username: 'newroomkid', password: ok.data.temporaryPassword });
+    const login = await client().post('/api/auth/login', { username: 'resetkid', password: ok.data.temporaryPassword });
     assert.equal(login.status, 200);
     assert.equal(login.data.mustChangePassword, true);
   });
