@@ -169,6 +169,15 @@ export const AUTO_REQUIRE_CLASS = !['0', 'false', 'no'].includes(
   String(process.env.AUTO_REQUIRE_CLASS ?? '').toLowerCase(),
 );
 
+/**
+ * ช่วงผ่อนผันรอบคาบเรียน (นาที) — ปิดจอระหว่างเปลี่ยนคาบหรือหลังหมดคาบไม่นาน ยังนับวิชาตามตาราง
+ * ตั้งได้ด้วย PERIOD_GRACE_MINUTES (0 = ปิด ต้องอยู่ในช่วงคาบพอดีเท่านั้น)
+ */
+export const PERIOD_GRACE_MINUTES = (() => {
+  const n = Number(process.env.PERIOD_GRACE_MINUTES ?? 15);
+  return Number.isFinite(n) && n >= 0 ? Math.min(Math.floor(n), 120) : 15;
+})();
+
 /** ห้องนี้มีตารางเรียนในระบบแล้วหรือยัง */
 function hasTimetable(ctx, classId) {
   return Boolean(ctx.db.prepare('SELECT 1 AS ok FROM timetables WHERE class_id = ?').get(classId));
@@ -184,17 +193,31 @@ function currentPeriod(ctx, classId) {
     return null;
   }
   const { weekday, minutes } = schoolClock(ctx.now);
-  const periods = Array.isArray(data?.periods) ? data.periods : [];
-  const period = periods.find((p) => {
-    const start = minutesOfDay(p?.start);
-    const end = minutesOfDay(p?.end);
-    return start !== null && end !== null && minutes >= start && minutes < end;
-  });
-  if (!period) return null;
+  const periods = (Array.isArray(data?.periods) ? data.periods : [])
+    .map((p) => ({ p, start: minutesOfDay(p?.start), end: minutesOfDay(p?.end) }))
+    .filter((x) => x.start !== null && x.end !== null);
   const day = (Array.isArray(data?.days) ? data.days : []).find((d) => Number(d?.day) === weekday);
-  const slot = day?.slots?.[String(period.no)] ?? null;
+  const slotOf = (x) => day?.slots?.[String(x.p.no)] ?? null;
+
+  let hit = periods.find((x) => minutes >= x.start && minutes < x.end);
+  let late = false;
+  if (!hit && PERIOD_GRACE_MINUTES > 0) {
+    // เลยเวลาคาบไปแล้วไม่นาน (ช่วงเปลี่ยนคาบ 5 นาที / ครูสอนเลยเวลา) → ยังนับเป็นคาบเรียน
+    // คาบที่กำลังจะเริ่มมาก่อน เพราะเวลาโฟกัสส่วนใหญ่จะตกอยู่ในคาบนั้น
+    // ถ้าไม่มีคาบถัดไป ใช้คาบที่เพิ่งจบ — เฉพาะคาบที่มีวิชาในตารางของวันนี้
+    const withSlot = periods.filter((x) => slotOf(x));
+    hit =
+      withSlot.find((x) => x.start > minutes && x.start - minutes <= PERIOD_GRACE_MINUTES) ??
+      withSlot
+        .filter((x) => minutes >= x.end && minutes - x.end < PERIOD_GRACE_MINUTES)
+        .sort((a, b) => b.end - a.end)[0];
+    late = Boolean(hit);
+  }
+  if (!hit) return null;
+  const slot = slotOf(hit);
+  const period = hit.p;
   return {
-    view: { no: period.no, start: period.start, end: period.end, code: slot?.code ?? null },
+    view: { no: period.no, start: period.start, end: period.end, code: slot?.code ?? null, ...(late ? { grace: true } : {}) },
     slot,
   };
 }

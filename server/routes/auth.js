@@ -54,9 +54,16 @@ export default [
       }
 
       // รหัสประจำตัวที่อยู่ในทะเบียน → ชื่อ-นามสกุลและห้องมาจากทะเบียน ไม่ต้องกรอกเอง
+      // ไม่อยู่ในทะเบียน (เช่น นักเรียนย้ายเข้าใหม่ที่ฝ่ายทะเบียนยังไม่ได้ส่งรายชื่อ) → สมัครได้
+      // โดยกรอกชื่อ-นามสกุลและรหัสห้องเอง ห้องต้องมีอยู่ในระบบแล้ว
       const roster = lookupStudent(db, username);
-      if (STUDENT_ID.test(username) && !roster) {
-        throw bad('ไม่พบรหัสประจำตัวนี้ในทะเบียนนักเรียน ตรวจสอบกับครูอีกครั้งนะ', 'roster_not_found');
+      const hasManualDetails =
+        String(body.displayName ?? '').trim() !== '' && String(body.classCode ?? '').trim() !== '';
+      if (STUDENT_ID.test(username) && !roster && !hasManualDetails) {
+        throw bad(
+          'ไม่พบรหัสประจำตัวนี้ในทะเบียนนักเรียน กรอกชื่อ-นามสกุลและรหัสห้องเพื่อสมัครได้เลย',
+          'roster_not_found',
+        );
       }
 
       const displayName = roster
