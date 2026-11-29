@@ -149,10 +149,10 @@ function renderAuth() {
         <form id="auth-form" autocomplete="on">
           <div class="form-error" data-error></div>
           <div class="field">
-            <label for="username">รหัสประจำตัวนักเรียน</label>
-            <input id="username" name="username" autocomplete="username" inputmode="numeric" autocapitalize="none" required placeholder="เช่น 47651" />
+            <label for="username">${tab === 'login' ? 'รหัสประจำตัว / ชื่อผู้ใช้' : 'รหัสประจำตัวนักเรียน'}</label>
+            <input id="username" name="username" autocomplete="username" inputmode="${tab === 'login' ? 'text' : 'numeric'}" autocapitalize="none" required placeholder="เช่น 47651" />
             <p class="muted small" data-roster-hint>${
-              tab === 'login' ? 'ใช้รหัสประจำตัวที่ครูออกให้' : 'พิมพ์รหัส 5 หลักจากบัตรนักเรียน'
+              tab === 'login' ? 'นักเรียนใช้รหัสประจำตัว · ครูใช้ชื่อผู้ใช้ที่ได้รับ' : 'พิมพ์รหัส 5 หลักจากบัตรนักเรียน'
             }</p>
           </div>
           <div class="roster-hit" data-roster hidden></div>
@@ -201,7 +201,7 @@ function renderAuth() {
           <button class="btn btn-primary btn-block" type="submit">${tab === 'login' ? 'เข้าเล่นเลย' : 'สร้างตัวละคร'}</button>
         </form>
       </div>
-      <p class="center muted">ใช้ในห้องเรียนเท่านั้น · ครั้งแรกให้กด “สมัครใหม่” ด้วยรหัสของตัวเอง</p>
+      <p class="center muted">ครั้งแรกให้กด “สมัครใหม่” ด้วยรหัสของตัวเอง</p>
       <p class="center"><button class="btn btn-sm btn-ghost" type="button" data-action="privacy">ประกาศความเป็นส่วนตัว</button></p>
       ${
         isNative && endpoint.base
@@ -807,8 +807,7 @@ async function viewHome() {
       hs.session || autoArmed
         ? ''
         : `<div class="focus-cta">
-            <h3>พร้อมนอนหลับหรือยัง?</h3>
-            <p>แตะ แล้วปิดหน้าจอโทรศัพท์ทิ้งไว้ 10 นาที → ได้ 1 ขวด XP</p>
+            <p>แตะ แล้วปิดหน้าจอโทรศัพท์ทิ้งไว้ ${Math.round((me.rules.focusSeconds ?? 600) / 60)} นาที → ได้ 1 ขวด XP</p>
             <button class="btn btn-primary" data-action="start-focus">🌙 เริ่มโฟกัส ${Math.round((me.rules.focusSeconds ?? 600) / 60)} นาที</button>
           </div>`
     }
@@ -1015,7 +1014,7 @@ async function viewTimetable() {
       <div class="empty-state">
         <span class="emoji">📅</span>
         ยังไม่มีตารางเรียนของห้อง ${esc(me.user.class?.name ?? 'นี้')}<br/>
-        <span class="muted small">ผู้ดูแลระบบใส่ตารางได้ด้วย <code>npm run import:timetable</code></span>
+        <span class="muted small">บอกครูหรือผู้ดูแลระบบให้ใส่ตารางเรียนของห้องนะ</span>
       </div>
     </div>`;
     actions = {};
@@ -1630,6 +1629,7 @@ async function viewStaff() {
       </div>
     </div>
     <div class="section-head"><h2>วิชาที่ดูแล</h2><span>แตะเพื่อดูรายละเอียด</span></div>
+    <button class="btn btn-lilac btn-block" data-action="add-subject" style="margin-bottom:12px">＋ เพิ่มวิชาที่ฉันสอน</button>
     <div class="stack">
       ${overview.subjects
         .map(
@@ -1640,11 +1640,12 @@ async function viewStaff() {
             <span class="pick-side">${s.pending ? `<span class="badge pending">${s.pending} รอ</span>` : `${s.bottlesOut} 🍼`}</span>
           </button>`,
         )
-        .join('') || '<div class="card"><div class="empty-state">ยังไม่มีวิชาที่คุณดูแล<br/>ให้ผู้ดูแลระบบเพิ่มวิชาก่อนนะ</div></div>'}
+        .join('') || '<div class="card"><div class="empty-state">ยังไม่มีวิชาที่คุณดูแล<br/>กด “เพิ่มวิชาที่ฉันสอน” แล้วเลือกชั้น ห้อง และวิชา</div></div>'}
     </div>`;
 
   actions = {};
   on('open-subject', (el) => openSubjectSheet(Number(el.dataset.id)));
+  on('add-subject', () => openAddSubjectSheet());
   on('logout', () => logout());
   on('nav', (el) => go(el.dataset.path));
 
@@ -1720,6 +1721,75 @@ async function decideRedemption(id, action) {
   });
 }
 
+/** ครูเพิ่มวิชาที่ตัวเองสอน: ชั้น + ห้อง + ชื่อวิชา (ห้องที่ยังไม่มีจะถูกสร้างให้) */
+function openAddSubjectSheet() {
+  const suggestions = ['ภาษาไทย', 'คณิตศาสตร์', 'วิทยาศาสตร์', 'ภาษาอังกฤษ', 'สังคมศึกษา', 'สุขศึกษาและพลศึกษา', 'ศิลปะ', 'การงานอาชีพ'];
+  openSheet({
+    title: 'เพิ่มวิชาที่ฉันสอน',
+    sub: 'ถ้าห้องนี้มีวิชาชื่อเดียวกันที่ยังไม่มีครูดูแล ระบบจะโอนมาให้คุณ',
+    body: `
+      <form id="add-subject-form" class="stack">
+        <div class="field-row">
+          <div class="field">
+            <label for="as-grade">ชั้น</label>
+            <select id="as-grade" required>
+              <option value="" disabled selected>เลือกชั้น</option>
+              ${[1, 2, 3, 4, 5, 6].map((g) => `<option value="${g}">ม.${g}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label for="as-room">ห้องที่</label>
+            <input id="as-room" type="number" inputmode="numeric" min="1" max="99" required placeholder="เช่น 13" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="as-name">ชื่อวิชา</label>
+          <input id="as-name" list="as-names" maxlength="60" required placeholder="เช่น คณิตศาสตร์" />
+          <datalist id="as-names">${suggestions.map((n) => `<option value="${esc(n)}"></option>`).join('')}</datalist>
+        </div>
+        <button class="btn btn-primary btn-block" type="submit">เพิ่มวิชา</button>
+      </form>`,
+    onMount: (body, close) => {
+      const form = body.querySelector('#add-subject-form');
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const btn = form.querySelector('button[type=submit]');
+        btn.disabled = true;
+        try {
+          const res = await api.staffAddSubject({
+            grade: Number(form.querySelector('#as-grade').value),
+            room: Number(form.querySelector('#as-room').value),
+            name: form.querySelector('#as-name').value.trim(),
+          });
+          close();
+          toast(res.created ? `เพิ่มวิชาให้ ${res.className} แล้ว` : `รับดูแลวิชานี้ของ ${res.className} แล้ว`, 'ok');
+          render();
+        } catch (err) {
+          toast(err.message, 'error');
+          btn.disabled = false;
+        }
+      });
+    },
+  });
+}
+
+/** ครูรีเซ็ตรหัสผ่านให้นักเรียน แล้วโชว์รหัสชั่วคราวให้บอกเจ้าตัว */
+async function resetStudentPassword(studentId, name) {
+  if (!window.confirm(`รีเซ็ตรหัสผ่านของ ${name}?\nรหัสเดิมจะใช้ไม่ได้ทันที`)) return;
+  try {
+    const res = await api.staffResetPassword(studentId);
+    openSheet({
+      title: 'รหัสผ่านชั่วคราว',
+      sub: `${res.displayName} (${res.username})`,
+      body: `<p>บอกรหัสนี้กับนักเรียนโดยตรง ระบบจะให้ตั้งรหัสใหม่ทันทีที่เข้าสู่ระบบ</p>
+        <p class="temp-password"><code>${esc(res.temporaryPassword)}</code></p>
+        <p class="muted small">เครื่องที่เคยล็อกอินไว้ถูกออกจากระบบหมดแล้ว</p>`,
+    });
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
 async function openSubjectSheet(subjectId) {
   const overview = await api.staffOverview().catch(() => null);
   const subject = overview?.subjects.find((s) => s.id === subjectId);
@@ -1777,10 +1847,14 @@ async function openSubjectSheet(subjectId) {
                   <span class="muted">${speciesEmoji(s.species)} ${esc(s.petName ?? '')} · Lv.${s.level} · ${s.focusMinutes} นาที · ${s.sessions} รอบ${
                     s.flagged ? ' · ⚠️ ต้องตรวจ' : ''
                   }</span></div>
-                <div class="row-side">${s.bottles} 🍼<br/><span class="muted">${pointsText(s.pointsGranted)} คะแนน</span></div>
+                <div class="row-side">${s.bottles} 🍼<br/><span class="muted">${pointsText(s.pointsGranted)} คะแนน</span>
+                  <br/><button class="link-btn small" data-reset="${s.id}" data-name="${esc(s.displayName)}">รีเซ็ตรหัส</button></div>
               </div>`,
             )
             .join('') || '<div class="empty-state">ยังไม่มีนักเรียนในห้องนี้</div>'}`;
+        panel.querySelectorAll('[data-reset]').forEach((b) =>
+          b.addEventListener('click', () => resetStudentPassword(Number(b.dataset.reset), b.dataset.name)),
+        );
       } else if (tab === 'queue') {
         const data = await api.staffRedemptions('pending');
         const rows = data.items.filter((r) => r.subjectId === subjectId);
@@ -2296,10 +2370,12 @@ window.addEventListener('auth:password-change', () => {
   renderPasswordChange({ forced: true, username: state.me?.user?.username ?? '' });
 });
 window.addEventListener('auth:lost', () => {
+  // เปิดแอปครั้งแรก/ยังไม่เคยล็อกอิน ก็ได้ 401 เหมือนกัน — เตือน "หมดอายุ" เฉพาะคนที่เคยล็อกอินอยู่จริง
+  const wasSignedIn = Boolean(state.me?.user);
   state.me = null;
   clearOverlays();
   renderAuth();
-  toast('เซสชันหมดอายุ เข้าสู่ระบบอีกครั้งนะ', 'error');
+  if (wasSignedIn) toast('เซสชันหมดอายุ เข้าสู่ระบบอีกครั้งนะ', 'error');
 });
 
 /* -------------------------------------------------------------------- boot */

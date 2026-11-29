@@ -12,7 +12,7 @@ import {
   sha256,
 } from '../lib.js';
 import { createSession, destroySession, destroyUserSessions, COOKIE_NAME } from '../session.js';
-import { SPECIES_IDS } from '../game.js';
+import { SPECIES_IDS, addDefaultSubjects, classFromGradeRoom, ensureClass } from '../game.js';
 import { lookupStudent } from '../roster.js';
 // อ่านสวิตช์โหมดทดสอบจากที่เดียว (server/routes/focus.js) ไม่อ่าน env ซ้ำสองที่
 import { TEST_MODE, TEST_MIN_SECONDS } from './focus.js';
@@ -30,7 +30,7 @@ function classFromBody(body) {
   if (body.grade !== undefined || body.room !== undefined) {
     const grade = int(body.grade, { field: 'ชั้น', min: 1, max: 6 });
     const room = int(body.room, { field: 'ห้องที่', min: 1, max: 99 });
-    return { code: `M${grade}${room}`, name: `ม.${grade}/${room}` };
+    return classFromGradeRoom(grade, room);
   }
   const code = str(body.classCode, { field: 'ชั้นและห้อง', min: 2, max: 24 }).toUpperCase();
   return { code, name: code };
@@ -82,22 +82,18 @@ export default [
       const species = oneOf(body.species ?? 'cat', SPECIES_IDS, 'สัตว์เลี้ยง');
       const petName = str(body.petName ?? 'เจ้าขวดน้อย', { field: 'ชื่อสัตว์เลี้ยง', min: 1, max: 20 });
 
-      let klass = db.prepare('SELECT id FROM classes WHERE code = ?').get(room.code);
-      if (!klass) {
-        // ห้องนี้ยังไม่มีในระบบ → สร้างให้เลย (ครู/แอดมินเพิ่มวิชาให้ห้องภายหลัง)
-        const classId = Number(
-          db.prepare('INSERT INTO classes (name, code, created_at) VALUES (?, ?, ?)').run(room.name, room.code, now)
-            .lastInsertRowid,
-        );
-        ctx.audit(null, 'class.auto_create', { code: room.code, name: room.name, via: 'register' });
-        klass = { id: classId };
-      }
-
       const exists = db.prepare('SELECT id FROM users WHERE username = ?').get(username);
       if (exists) throw conflict('ชื่อผู้ใช้นี้ถูกใช้แล้ว', 'username_taken');
 
       let userId;
       ctx.tx(() => {
+        // ห้องนี้ยังไม่มีในระบบ → สร้างให้เลย (อยู่ใน transaction เดียวกับการสร้างบัญชี)
+        const klass = ensureClass(db, room, now);
+        if (klass.created) {
+          // ห้องใหม่ต้องมีวิชาให้เก็บขวดได้ทันที ไม่งั้นนักเรียนสมัครแล้วเล่นไม่ได้
+          const subjects = addDefaultSubjects(db, klass.id, now);
+          ctx.audit(null, 'class.auto_create', { code: room.code, name: room.name, via: 'register', subjects });
+        }
         userId = Number(
           db
             .prepare(

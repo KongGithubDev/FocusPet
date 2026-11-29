@@ -15,6 +15,7 @@ import { openDb, tx } from '../server/db.js';
 import { hashPassword, randomPassword } from '../server/lib.js';
 import { ROSTER, ROSTER_CLASS, rosterCount, upsertRosterEntry } from '../server/roster.js';
 import { validateTimetable, saveTimetable } from '../server/routes/admin.js';
+import { DEFAULT_SUBJECTS } from '../server/game.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DB_PATH = process.env.DB_PATH ?? resolve('data/app.db');
@@ -51,13 +52,7 @@ function createUser({ username, role, displayName, classId = null }) {
 
 /* -------------------------------------------------- ห้องจริง + ทะเบียน + วิชา */
 
-const ROOM_SUBJECTS = [
-  { name: 'ภาษาไทย', points: 0.5, min: 2, cap: 8 },
-  { name: 'คณิตศาสตร์', points: 0.5, min: 2, cap: 8 },
-  { name: 'วิทยาศาสตร์', points: 1, min: 1, cap: 8 },
-  { name: 'ภาษาอังกฤษ', points: 0.75, min: 1, cap: 6 },
-  { name: 'สังคมศึกษา', points: 0.5, min: 1, cap: 6 },
-];
+const ROOM_SUBJECTS = DEFAULT_SUBJECTS;
 
 const adminId = createUser({ username: 'admin', role: 'admin', displayName: 'ผู้ดูแลระบบ' });
 

@@ -1,5 +1,6 @@
-import { bad, conflict, forbidden, notFound, hashPassword, int, num, str, oneOf, round2 } from '../lib.js';
-import { RULES, levelFromMinutes } from '../game.js';
+import { bad, conflict, forbidden, notFound, hashPassword, randomPassword, int, num, str, oneOf, round2 } from '../lib.js';
+import { RULES, levelFromMinutes, DEFAULT_SUBJECTS, classFromGradeRoom, ensureClass } from '../game.js';
+import { destroyUserSessions } from '../session.js';
 
 function requireStaff(ctx) {
   const user = ctx.requireUser();
@@ -252,6 +253,85 @@ export default [
           flags: r.flags ? JSON.parse(r.flags) : [],
         })),
       };
+    },
+  ],
+
+  [
+    'POST',
+    '/api/staff/subjects',
+    async (ctx) => {
+      // ครูเพิ่ม "วิชาที่ฉันสอน" เอง: เลือกชั้น/ห้อง + ชื่อวิชา
+      // ห้องยังไม่มี → สร้างให้ · วิชาชื่อเดียวกันที่ยังไม่มีครู → รับมาดูแล · มีครูคนอื่นแล้ว → แจ้งเตือน
+      const user = requireStaff(ctx);
+      ctx.limiter.check(`staff:subject:${user.id}`, 60, 3600_000);
+      const grade = int(ctx.body.grade, { field: 'ชั้น', min: 1, max: 6 });
+      const room = int(ctx.body.room, { field: 'ห้องที่', min: 1, max: 99 });
+      const name = str(ctx.body.name, { field: 'ชื่อวิชา', min: 1, max: 60 });
+      const klass = classFromGradeRoom(grade, room);
+      const defaults = DEFAULT_SUBJECTS.find((d) => d.name === name);
+
+      let result;
+      ctx.tx(() => {
+        const { id: classId } = ensureClass(ctx.db, klass, ctx.now);
+        const existing = ctx.db.prepare('SELECT * FROM subjects WHERE class_id = ? AND name = ?').get(classId, name);
+        if (existing) {
+          if (existing.teacher_id && existing.teacher_id !== user.id) {
+            const owner = ctx.db.prepare('SELECT display_name FROM users WHERE id = ?').get(existing.teacher_id);
+            const ownerActive = ctx.db.prepare('SELECT 1 AS ok FROM users WHERE id = ? AND disabled = 0').get(existing.teacher_id);
+            if (ownerActive) {
+              throw conflict(
+                `วิชา${name} ของ ${klass.name} มีครู${owner?.display_name ?? 'ท่านอื่น'}ดูแลอยู่แล้ว ติดต่อผู้ดูแลระบบถ้าต้องการย้าย`,
+                'subject_owned',
+              );
+            }
+          }
+          ctx.db.prepare('UPDATE subjects SET teacher_id = ?, active = 1 WHERE id = ?').run(user.id, existing.id);
+          ctx.audit(user.id, 'subject.claim', { subjectId: existing.id, className: klass.name, name });
+          result = { id: existing.id, created: false };
+        } else {
+          const id = Number(
+            ctx.db
+              .prepare(
+                `INSERT INTO subjects (class_id, name, teacher_id, points_per_bottle, min_bottles, focus_seconds, daily_cap, active, created_at)
+                 VALUES (?, ?, ?, ?, ?, 600, ?, 1, ?)`,
+              )
+              .run(classId, name, user.id, defaults?.points ?? 1, defaults?.min ?? 1, defaults?.cap ?? 8, ctx.now).lastInsertRowid,
+          );
+          ctx.audit(user.id, 'subject.create', { subjectId: id, className: klass.name, name });
+          result = { id, created: true };
+        }
+      });
+      return { ok: true, ...result, className: klass.name, classCode: klass.code };
+    },
+  ],
+
+  [
+    'POST',
+    '/api/staff/students/:id/password',
+    async (ctx) => {
+      // ครูรีเซ็ตรหัสผ่านให้นักเรียนที่ลืมรหัส — เฉพาะนักเรียนในห้องที่ครูสอนอยู่
+      const user = requireStaff(ctx);
+      ctx.limiter.check(`staff:reset:${user.id}`, 30, 3600_000);
+      const id = int(ctx.params.id, { field: 'นักเรียน', min: 1 });
+      const target = ctx.db
+        .prepare("SELECT id, username, display_name, class_id FROM users WHERE id = ? AND role = 'student'")
+        .get(id);
+      if (!target) throw notFound('ไม่พบนักเรียนคนนี้');
+      if (user.role !== 'admin') {
+        const teaches = ctx.db
+          .prepare('SELECT 1 AS ok FROM subjects WHERE class_id = ? AND teacher_id = ? AND active = 1')
+          .get(target.class_id, user.id);
+        if (!teaches) throw forbidden('รีเซ็ตได้เฉพาะนักเรียนในห้องที่คุณสอน');
+      }
+      const temp = randomPassword(8);
+      ctx.tx(() => {
+        ctx.db
+          .prepare('UPDATE users SET password_hash = ?, must_change_password = 1, password_changed_at = ? WHERE id = ?')
+          .run(hashPassword(temp), ctx.now, id);
+        destroyUserSessions(ctx.db, id);
+        ctx.audit(user.id, 'user.password_reset', { id, username: target.username, by: user.role });
+      });
+      return { ok: true, username: target.username, displayName: target.display_name, temporaryPassword: temp };
     },
   ],
 

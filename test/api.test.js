@@ -467,3 +467,59 @@ describe('โหมดทดสอบปิดอยู่ (ไม่ได้�
     assert.equal(row.flags, null, 'ต้องไม่ติดธง test');
   });
 });
+
+describe('ฝั่งครู: เพิ่มวิชาเอง และรีเซ็ตรหัสนักเรียน', () => {
+  const teacher = (name) => {
+    const c = client();
+    return c.post('/api/auth/login', { username: name, password: 'teacher1234' }).then(() => c);
+  };
+
+  test('ครูเพิ่มวิชาให้ห้องใหม่ได้ และรับดูแลวิชาที่ยังไม่มีครู', async () => {
+    const t1 = await teacher('teacher1');
+    const created = await t1.post('/api/staff/subjects', { grade: 3, room: 2, name: 'ศิลปะ' });
+    assert.equal(created.status, 200, JSON.stringify(created.data));
+    assert.equal(created.data.created, true);
+    assert.equal(created.data.className, 'ม.3/2');
+    const overview = await t1.get('/api/staff/overview');
+    assert.ok(overview.data.subjects.some((s) => s.id === created.data.id));
+
+    // นักเรียนสมัครเข้าห้องใหม่ → ได้วิชาตั้งต้นที่ยังไม่มีครู
+    const kid = client();
+    const reg = await kid.post('/api/auth/register', {
+      username: 'newroomkid', password: '123456', displayName: 'เด็ก ห้องใหม่',
+      grade: 2, room: 9, petName: 'โมจิ', species: 'cat', consent: true,
+    });
+    assert.equal(reg.status, 200, JSON.stringify(reg.data));
+    const subjects = app.db
+      .prepare("SELECT s.name, s.teacher_id FROM subjects s JOIN classes c ON c.id = s.class_id WHERE c.code = 'M29'")
+      .all();
+    assert.ok(subjects.length >= 5);
+    assert.ok(subjects.every((s) => s.teacher_id === null));
+
+    const claimed = await t1.post('/api/staff/subjects', { grade: 2, room: 9, name: 'คณิตศาสตร์' });
+    assert.equal(claimed.status, 200, JSON.stringify(claimed.data));
+    assert.equal(claimed.data.created, false);
+
+    // ครูอีกคนรับวิชาเดียวกันซ้ำไม่ได้
+    const t2 = await teacher('teacher2');
+    const taken = await t2.post('/api/staff/subjects', { grade: 2, room: 9, name: 'คณิตศาสตร์' });
+    assert.equal(taken.status, 409);
+    assert.equal(taken.data.error.code, 'subject_owned');
+  });
+
+  test('ครูรีเซ็ตรหัสได้เฉพาะนักเรียนในห้องที่ตัวเองสอน', async () => {
+    const kidId = app.db.prepare("SELECT id FROM users WHERE username = 'newroomkid'").get().id;
+    const t2 = await teacher('teacher2');
+    const denied = await t2.post(`/api/staff/students/${kidId}/password`, {});
+    assert.equal(denied.status, 403);
+
+    const t1 = await teacher('teacher1');
+    const ok = await t1.post(`/api/staff/students/${kidId}/password`, {});
+    assert.equal(ok.status, 200, JSON.stringify(ok.data));
+    assert.ok(ok.data.temporaryPassword.length >= 8);
+
+    const login = await client().post('/api/auth/login', { username: 'newroomkid', password: ok.data.temporaryPassword });
+    assert.equal(login.status, 200);
+    assert.equal(login.data.mustChangePassword, true);
+  });
+});

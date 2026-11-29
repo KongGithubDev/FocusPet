@@ -203,6 +203,8 @@ export const api = {
   staffSessions: (subjectId, flagged) =>
     request('GET', `/api/staff/sessions?subjectId=${subjectId}${flagged ? '&flagged=1' : ''}`),
   updateSubject: (id, patch) => request('PATCH', `/api/staff/subjects/${id}`, patch),
+  staffAddSubject: (body) => request('POST', '/api/staff/subjects', body),
+  staffResetPassword: (studentId) => request('POST', `/api/staff/students/${studentId}/password`, {}),
 
   adminOverview: () => request('GET', '/api/admin/overview'),
   adminCreateClass: (payload) => request('POST', '/api/admin/classes', payload),
