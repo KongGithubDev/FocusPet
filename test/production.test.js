@@ -417,6 +417,36 @@ describe('ทะเบียนนักเรียนในฐานข้อ�
     assert.equal(res.data.error.code, 'roster_not_found');
   });
 
+  test('รหัสที่ไม่อยู่ในทะเบียนสมัครได้ เมื่อกรอกชื่อ-นามสกุลและรหัสห้องเอง', async () => {
+    const c = client();
+    const res = await c.post('/api/auth/register', {
+      username: '47652',
+      password: STRONG,
+      displayName: 'นักเรียน ย้ายเข้าใหม่',
+      classCode: 'M601',
+      petName: 'โมจิ',
+      species: 'cat',
+      consent: true,
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    const me = await c.get('/api/me');
+    assert.equal(me.data.user.displayName, 'นักเรียน ย้ายเข้าใหม่');
+    assert.equal(me.data.user.class.name, 'ม.6/1');
+
+    // ห้องที่ไม่มีในระบบยังสมัครไม่ได้
+    const noClass = await client().post('/api/auth/register', {
+      username: '47653',
+      password: STRONG,
+      displayName: 'นักเรียน ห้องผิด',
+      classCode: 'NOPE-99',
+      petName: 'โมจิ',
+      species: 'cat',
+      consent: true,
+    });
+    assert.equal(noClass.status, 400);
+    assert.equal(noClass.data.error.code, 'class_not_found');
+  });
+
   test('แอดมินดูและลบรายชื่อในทะเบียนได้', async () => {
     const admin = await adminClient();
     const list = await admin.get('/api/admin/roster?classCode=M601');
@@ -1024,6 +1054,47 @@ describe('โหมดทดสอบ: ย่อเวลาโฟกัสแ�
 });
 
 /* ------------------------------------ โหมดอัตโนมัติต้องอยู่ในคาบเรียนเท่านั้น */
+
+describe('ตารางเรียน: เลยเวลาคาบไปไม่นานยังนับวิชาตามตาราง', () => {
+  test('ช่วงเปลี่ยนคาบ / หลังหมดคาบไม่นาน ยังได้วิชาจากตาราง ส่วนเลยนานแล้วไม่นับ', async () => {
+    const classId = makeClass('TEST-GRACE', 'ห้องเลยเวลา');
+    makeSubject(classId, 'สังคมศึกษา'); // วิชาแรกของห้อง — ต้องไม่ถูกเลือกแทนวิชาตามตาราง
+    const math = makeSubject(classId, 'คณิตศาสตร์');
+    const admin = await adminClient();
+    const saved = await admin.patch(`/api/admin/timetables/${classId}`, { timetable: autoTimetable(math) });
+    assert.equal(saved.status, 200, JSON.stringify(saved.data));
+    const student = await registerStudent('graceTT', 'TEST-GRACE');
+
+    // จันทร์ เวลาไทย 11:15 — คาบ 3 (10:20–11:10) เพิ่งจบไป 5 นาที
+    clock = Date.UTC(2027, 0, 4, 4, 15);
+    const late = await student.get('/api/focus/suggest');
+    assert.equal(late.status, 200, JSON.stringify(late.data));
+    assert.equal(late.data.inClass, true);
+    assert.equal(late.data.source, 'timetable');
+    assert.equal(late.data.subjectId, math);
+    assert.equal(late.data.period.no, 3);
+    assert.equal(late.data.canAutoStart, true);
+
+    const started = await student.post('/api/focus/auto');
+    assert.equal(started.status, 200, JSON.stringify(started.data));
+    assert.equal(started.data.session.subjectId, math);
+    assert.equal(started.data.source, 'timetable');
+    await student.post('/api/focus/cancel', { sessionId: started.data.session.id, reason: 'ทดสอบ' });
+
+    // 10:10 — ก่อนคาบ 3 เริ่ม 10 นาที → นับเป็นคาบ 3 ที่กำลังจะเริ่ม
+    clock = Date.UTC(2027, 0, 4, 3, 10);
+    const early = await student.get('/api/focus/suggest');
+    assert.equal(early.data.inClass, true);
+    assert.equal(early.data.subjectId, math);
+
+    // 12:00 — เลยคาบ 3 มา 50 นาที → นอกคาบ ไม่นับตามตาราง
+    clock = Date.UTC(2027, 0, 4, 5, 0);
+    const out = await student.get('/api/focus/suggest');
+    assert.equal(out.data.inClass, false);
+    assert.equal(out.data.canAutoStart, false);
+    assert.notEqual(out.data.source, 'timetable');
+  });
+});
 
 describe('โหมดอัตโนมัติ: นอกคาบเรียนต้องไม่เริ่มให้', () => {
   const TIMETABLE = {
