@@ -130,15 +130,25 @@ public class ScreenStatePlugin extends Plugin {
 
         // เขียนสถานะลง prefs ตรงนี้เลย ไม่รอ service สตาร์ต
         // (startForegroundService คืนค่าทันที ถ้าไปอ่าน prefs ต่อจะยังเป็นค่าเก่า)
-        getContext()
+        SharedPreferences prefs = getContext()
             .getApplicationContext()
-            .getSharedPreferences(FocusService.PREFS, Context.MODE_PRIVATE)
-            .edit()
+            .getSharedPreferences(FocusService.PREFS, Context.MODE_PRIVATE);
+        SharedPreferences.Editor edit = prefs.edit()
             .putBoolean("armed", true)
             .putString("baseUrl", baseUrl)
             .putString("token", token)
-            .putInt("testSeconds", testSeconds)
-            .apply();
+            .putInt("testSeconds", testSeconds);
+        if (!token.equals(prefs.getString("token", "")) || !baseUrl.equals(prefs.getString("baseUrl", ""))) {
+            // เปลี่ยนบัญชี/เซิร์ฟเวอร์: เซสชันที่ค้างอยู่เป็นของบัญชีเดิม ล้างทิ้ง
+            // (service ที่เพิ่งสร้างใหม่จะอ่านค่าจาก prefs นี้ จึงต้องล้างตรงนี้ด้วย)
+            edit.putString("sessionId", "")
+                .putLong("requiredMs", 0)
+                .putLong("darkAccumMs", 0)
+                .putLong("darkStartElapsed", -1)
+                .putBoolean("pendingComplete", false)
+                .putString("lastResult", "");
+        }
+        edit.apply();
 
         Intent intent = new Intent(getContext(), FocusService.class);
         intent.setAction(FocusService.ACTION_ARM);
@@ -146,7 +156,10 @@ public class ScreenStatePlugin extends Plugin {
         intent.putExtra("baseUrl", baseUrl);
         intent.putExtra("token", token);
         intent.putExtra("testSeconds", testSeconds);
-        startFocusService(intent);
+        if (!startFocusService(intent)) {
+            // ระบบไม่ยอมให้สตาร์ต service — บอกหน้าเว็บตามจริง ไม่โชว์ว่ากำลังทำงาน
+            prefs.edit().putBoolean("armed", false).apply();
+        }
         call.resolve(autoStateObject());
     }
 
@@ -235,15 +248,17 @@ public class ScreenStatePlugin extends Plugin {
         return false;
     }
 
-    private void startFocusService(Intent intent) {
+    private boolean startFocusService(Intent intent) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 getContext().startForegroundService(intent);
             } else {
                 getContext().startService(intent);
             }
+            return true;
         } catch (Exception ignored) {
             // ระบบไม่ยอมให้สตาร์ต (เช่น ถูกจำกัดพื้นหลัง) — หน้าเว็บจะรายงานว่ายังไม่ติดอาวุธ
+            return false;
         }
     }
 

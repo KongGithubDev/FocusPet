@@ -70,6 +70,22 @@ export function applyDecay(pet, now) {
 
 export const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 
+/**
+ * บวกค่าความอิ่ม/ความสุขให้สัตว์เลี้ยง — คิดการลดลงตามเวลาที่ผ่านมาก่อนเสมอ
+ * (ถ้าบวกจากค่าที่เก็บไว้ตรง ๆ แล้วตั้ง decays_at = now ค่าที่ลดลงระหว่างนั้นจะหายไปหมด)
+ */
+export function boostPet(db, userId, now, { fullness = 0, happiness = 0 } = {}) {
+  const row = db.prepare('SELECT * FROM pets WHERE user_id = ?').get(userId);
+  if (!row) return;
+  const pet = applyDecay(row, now);
+  db.prepare('UPDATE pets SET fullness = ?, happiness = ?, decays_at = ? WHERE user_id = ?').run(
+    clamp(pet.fullness + fullness, 0, 100),
+    clamp(pet.happiness + happiness, 0, 100),
+    now,
+    userId,
+  );
+}
+
 /* --------------------------------------------------------------- pet state */
 
 export function loadPet(db, userId, now) {

@@ -69,10 +69,13 @@ public class FocusService extends Service {
      * ถ้าจอดับกลับภายในเวลานี้ถือว่ายังหลับต่อ · ถ้ายังติดอยู่เกินนี้ถือว่าตื่นจริง ขวดแตก
      * ปลดล็อกเครื่อง (USER_PRESENT) ถือว่าตื่นทันทีไม่ว่าจะกี่วินาที
      */
-    private static final long BLINK_GRACE_MS = 5000;
+    private static final long BLINK_GRACE_MS = 30_000;
     private static final long WAKELOCK_TIMEOUT_MS = 30 * 60_000L;
-    /** เซิร์ฟเวอร์ปฏิเสธเพราะนอกคาบ/ครบโควตา → เว้นไว้เท่านี้ก่อนลองใหม่ */
-    private static final long QUIET_AFTER_REFUSAL_MS = 15 * 60_000L;
+    /** เซิร์ฟเวอร์ปฏิเสธ (นอกคาบ/ครบโควตา/ยังไม่มีวิชา) → เว้นไว้เท่านี้ แล้วลองใหม่เองถ้ายังปิดจออยู่ */
+    private static final long QUIET_AFTER_REFUSAL_MS = 5 * 60_000L;
+    /** เน็ตล่ม → ลองใหม่เป็นช่วง ๆ (เริ่ม 30 วิ เพิ่มเป็นเท่าตัว ไม่เกิน 5 นาที) */
+    private static final long RETRY_MIN_MS = 30_000L;
+    private static final long RETRY_MAX_MS = 5 * 60_000L;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService net = Executors.newSingleThreadExecutor();
@@ -102,7 +105,11 @@ public class FocusService extends Service {
     private long bottlesToday = 0;
     /** นอกคาบเรียน: เซิร์ฟเวอร์ปฏิเสธแล้ว อย่าเพิ่งยิงซ้ำทุกครั้งที่ปิดจอ */
     private long quietUntilElapsed = 0;
-
+    /** ส่งผลไม่สำเร็จเพราะเน็ต → เก็บไว้ลองส่งใหม่ (null = ครบเวลาปกติ) */
+    private String pendingFault = null;
+    private boolean pendingComplete = false;
+    private long retryDelayMs = RETRY_MIN_MS;
+    private boolean destroyed = false;
     @Override
     public void onCreate() {
         super.onCreate();
@@ -123,6 +130,12 @@ public class FocusService extends Service {
             disarm();
             return START_NOT_STICKY;
         }
+        // ถูกปลุกโดย alarm / ระบบ restart (ไม่ใช่แอปสั่ง ARM) แต่ผู้ใช้ปิดโหมดไปแล้ว → ไม่ต้องกลับมาทำงาน
+        boolean fromApp = intent != null && ACTION_ARM.equals(action) && intent.hasExtra("token");
+        if (!fromApp && !prefs().getBoolean("armed", false)) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
 
         if (intent != null) {
             String url = intent.getStringExtra("baseUrl");
@@ -132,9 +145,10 @@ public class FocusService extends Service {
             if (url != null && !url.isEmpty()) baseUrl = url;
             if (tok != null && !tok.isEmpty()) token = tok;
             if (intent.hasExtra("testSeconds")) testSeconds = intent.getIntExtra("testSeconds", 0);
-            if (serverChanged) {
-                // ย้ายเซิร์ฟเวอร์: รหัสเซสชันของเครื่องเดิมใช้กับเครื่องใหม่ไม่ได้
+            if (serverChanged || tokenChanged) {
+                // ย้ายเซิร์ฟเวอร์ / เปลี่ยนบัญชี: เซสชันเดิมไม่ใช่ของบัญชีนี้แล้ว
                 clearSession();
+                quietUntilElapsed = 0;
             }
             if (serverChanged || tokenChanged) {
                 lastResult = "";
@@ -151,13 +165,31 @@ public class FocusService extends Service {
         armed = true;
         screenOff = !power.isInteractive();
         save();
-        startForegroundSafely();
+        if (!startForegroundSafely()) {
+            // ระบบไม่ยอมให้เป็น foreground service (เช่น ถูกสั่งจากเบื้องหลัง) → หยุดเลย ดีกว่าโดนปิดแบบแครช
+            armed = false;
+            save();
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         Log.i(TAG, "foreground started, screenDark=" + isScreenDark());
         registerScreenReceiver();
 
-        if (ACTION_TICK.equals(action)) {
+        if (pendingComplete) {
+            requestComplete(pendingFault);
+        } else if (ACTION_TICK.equals(action)) {
             onTick();
-        } else if (isScreenDark() && sessionId.isEmpty()) {
+        } else if (!sessionId.isEmpty()) {
+            // กลับมาทำงานต่อ (process ถูกฆ่า/แอปสั่ง arm ซ้ำ) — broadcast ระหว่างนั้นอาจหายไป ตรวจสถานะจอใหม่
+            if (isScreenDark()) {
+                if (darkStartElapsed < 0) darkStartElapsed = SystemClock.elapsedRealtime();
+                save();
+                scheduleCompletion();
+            } else if (darkStartElapsed >= 0) {
+                // จอติดอยู่ทั้งที่เราคิดว่ายังดับ = พลาดตอนตื่นไป ถือว่าตื่นแล้ว
+                onScreenAwake();
+            }
+        } else if (isScreenDark()) {
             // ติดอาวุธตอนจอดับอยู่แล้ว (เช่น เครื่องรีสตาร์ตแล้วจอยังไม่ติด)
             beginDarkPeriod();
         }
@@ -165,8 +197,16 @@ public class FocusService extends Service {
         return START_STICKY;
     }
 
+    /** Android 15+: ระบบจำกัดเวลา foreground service บางประเภท — ครบแล้วต้องหยุดเอง ไม่งั้นแอปแครช */
+    @Override
+    public void onTimeout(int startId, int fgsType) {
+        Log.w(TAG, "foreground service timeout type=" + fgsType);
+        stopSelf();
+    }
+
     @Override
     public void onDestroy() {
+        destroyed = true;
         unregisterScreenReceiver();
         releaseWakeLock();
         handler.removeCallbacksAndMessages(null);
@@ -227,7 +267,13 @@ public class FocusService extends Service {
 
     /** ถูกเรียกทั้งจาก handler และจาก AlarmManager (กันกรณีระบบพัก handler ไว้) */
     private void onTick() {
-        if (!armed || sessionId.isEmpty()) return;
+        if (!armed) return;
+        if (sessionId.isEmpty()) {
+            // alarm ปลุกมาเพื่อลองเริ่มใหม่ (หลังถูกปฏิเสธ/เน็ตล่ม) — เฉพาะตอนยังปิดจออยู่
+            if (isScreenDark()) requestAutoStart();
+            else releaseWakeLock();
+            return;
+        }
         if (darkMs() + 500 >= requiredMs) {
             requestComplete(null);
         } else if (darkStartElapsed >= 0) {
@@ -238,8 +284,11 @@ public class FocusService extends Service {
     /* --------------------------------------------------------- คุยกับ server */
 
     private void requestAutoStart() {
-        if (busy || !sessionId.isEmpty()) return;
-        if (SystemClock.elapsedRealtime() < quietUntilElapsed) return;
+        if (busy || !sessionId.isEmpty() || !armed) return;
+        if (SystemClock.elapsedRealtime() < quietUntilElapsed) {
+            scheduleStartRetry(quietUntilElapsed - SystemClock.elapsedRealtime());
+            return;
+        }
         busy = true;
         final JSONObject body = new JSONObject();
         if (testSeconds > 0) {
@@ -253,38 +302,104 @@ public class FocusService extends Service {
             JSONObject res = post("/api/focus/auto", body);
             handler.post(() -> {
                 busy = false;
+                if (destroyed || !armed) {
+                    // ถูกปิดโหมดระหว่างรอคำตอบ — ทิ้งเซสชันที่เพิ่งได้มาให้เรียบร้อย
+                    JSONObject late = res != null ? res.optJSONObject("session") : null;
+                    if (late != null) cancelOnServer(late.optString("id", ""), "disarmed");
+                    return;
+                }
                 if (res == null) {
-                    lastResult = "ต่อเซิร์ฟเวอร์ไม่ได้ ยังไม่เริ่มนับ";
+                    // เน็ตล่ม: ลองใหม่เองถ้ายังปิดจออยู่ · เวลาที่จอดับก่อนเริ่มเซสชันไม่นับ
+                    darkStartElapsed = -1;
+                    lastResult = "ต่อเซิร์ฟเวอร์ไม่ได้ ยังไม่เริ่มนับ — จะลองใหม่เอง";
+                    save();
+                    scheduleStartRetry(retryDelayMs);
+                    retryDelayMs = Math.min(RETRY_MAX_MS, retryDelayMs * 2);
                     updateNotification();
                     return;
                 }
+                retryDelayMs = RETRY_MIN_MS;
                 JSONObject session = res.optJSONObject("session");
                 if (session == null) {
                     // เช่น นอกคาบเรียน เก็บครบโควตาวันนี้แล้ว หรือยังไม่มีวิชาในห้อง
+                    darkStartElapsed = -1;
+                    int status = res.optInt("httpStatus", 0);
                     JSONObject err = res.optJSONObject("error");
-                    String code = err != null ? err.optString("code", "") : "";
                     String message = err != null ? err.optString("message", "เริ่มอัตโนมัติไม่ได้") : "เริ่มอัตโนมัติไม่ได้";
-                    // นอกคาบ/ครบโควตา = สถานะที่จะคงอยู่อีกพักใหญ่ → พักการยิงซ้ำไว้ 15 นาที
-                    if ("outside_class_hours".equals(code) || "daily_cap_reached".equals(code)) {
-                        quietUntilElapsed = SystemClock.elapsedRealtime() + QUIET_AFTER_REFUSAL_MS;
+                    if (status == 401 || status == 403) {
+                        stopForAuth(message);
+                        return;
                     }
+                    // สถานะที่จะคงอยู่อีกพัก → พักการยิงซ้ำ แล้วลองใหม่เองถ้ายังปิดจออยู่
+                    quietUntilElapsed = SystemClock.elapsedRealtime() + QUIET_AFTER_REFUSAL_MS;
+                    scheduleStartRetry(QUIET_AFTER_REFUSAL_MS);
                     lastResult = message;
                     save();
                     updateNotification();
                     return;
                 }
                 quietUntilElapsed = 0;
-                sessionId = session.optString("id", "");
+                String id = session.optString("id", "");
+                if (!isScreenDark()) {
+                    // นักเรียนเปิดจอระหว่างรอคำตอบ → ไม่เก็บเซสชันนี้ไว้ (กันไปนับต่อตอนนอกคาบ)
+                    cancelOnServer(id, "screen_on");
+                    darkStartElapsed = -1;
+                    save();
+                    updateNotification();
+                    return;
+                }
+                sessionId = id;
                 subjectName = session.optString("subjectName", "");
                 requiredMs = (long) (session.optDouble("requiredSeconds", 600) * 1000);
                 darkAccumMs = 0;
-                if (darkStartElapsed < 0 && isScreenDark()) darkStartElapsed = SystemClock.elapsedRealtime();
+                // นับจากตอนที่เซิร์ฟเวอร์สร้างเซสชันแล้วเท่านั้น (เวลาจอดับก่อนหน้านี้ไม่นับ)
+                darkStartElapsed = SystemClock.elapsedRealtime();
                 lastResult = "";
                 save();
                 scheduleCompletion();
                 updateNotification();
             });
         });
+    }
+
+    private final Runnable startRetryRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (armed && sessionId.isEmpty() && isScreenDark()) requestAutoStart();
+        }
+    };
+
+    /** ลองเริ่มเซสชันใหม่ภายหลัง (handler + alarm เผื่อเครื่องหลับลึก) */
+    private void scheduleStartRetry(long delayMs) {
+        handler.removeCallbacks(startRetryRunnable);
+        if (!isScreenDark()) return;
+        long delay = Math.max(1000, delayMs);
+        handler.postDelayed(startRetryRunnable, delay);
+        scheduleAlarm(delay);
+    }
+
+    /** ยกเลิกเซสชันฝั่งเซิร์ฟเวอร์ (ไม่รอผล) */
+    private void cancelOnServer(String id, String reason) {
+        if (id == null || id.isEmpty()) return;
+        final JSONObject body = new JSONObject();
+        try {
+            body.put("sessionId", id);
+            body.put("reason", reason);
+        } catch (Exception ignored) {
+            // คีย์ไม่ว่าง ไม่มีทางโยน
+        }
+        try {
+            net.execute(() -> post("/api/focus/cancel", body));
+        } catch (Exception ignored) {
+            // executor ปิดไปแล้ว
+        }
+    }
+
+    /** โทเคนใช้ไม่ได้แล้ว (ออกจากระบบ / เปลี่ยนรหัส / บัญชีถูกปิด) → หยุดโหมดอัตโนมัติ รอเปิดแอปแล้วล็อกอินใหม่ */
+    private void stopForAuth(String message) {
+        notifyReward("โหมดอัตโนมัติหยุดทำงาน", "เปิดแอป FocusPet แล้วเข้าสู่ระบบอีกครั้ง");
+        lastResult = message == null || message.isEmpty() ? "ต้องเข้าสู่ระบบใหม่" : message;
+        disarm();
     }
 
     /**
@@ -321,15 +436,42 @@ public class FocusService extends Service {
             JSONObject res = post("/api/focus/complete", body);
             handler.post(() -> {
                 busy = false;
-                boolean ok = res != null && res.optBoolean("ok", false);
-                if (res == null) {
-                    lastResult = "ส่งผลไม่สำเร็จ จะลองใหม่เมื่อเปิดแอป";
-                } else if (ok) {
+                if (destroyed || !armed) return;
+                if (res == null || res.optInt("httpStatus", 200) >= 500) {
+                    // เน็ตล่ม/เซิร์ฟเวอร์ล่ม: เก็บผลไว้ส่งใหม่ (เซิร์ฟเวอร์รับซ้ำได้) ไม่ทิ้งขวดที่ได้แล้ว
+                    pendingComplete = true;
+                    pendingFault = fault;
+                    lastResult = "ส่งผลไม่สำเร็จ กำลังลองใหม่…";
+                    save();
+                    handler.removeCallbacks(completeRetryRunnable);
+                    handler.postDelayed(completeRetryRunnable, retryDelayMs);
+                    scheduleAlarm(retryDelayMs);
+                    retryDelayMs = Math.min(RETRY_MAX_MS, retryDelayMs * 2);
+                    updateNotification();
+                    return;
+                }
+                retryDelayMs = RETRY_MIN_MS;
+                pendingComplete = false;
+                pendingFault = null;
+                int status = res.optInt("httpStatus", 200);
+                boolean ok = res.optBoolean("ok", false);
+                JSONObject err = res.optJSONObject("error");
+                if (status == 401 || status == 403) {
+                    clearSession();
+                    stopForAuth(err != null ? err.optString("message", "") : "");
+                    return;
+                }
+                if (ok) {
                     JSONObject reward = res.optJSONObject("reward");
                     String name = reward != null ? reward.optString("subjectName", subjectName) : subjectName;
                     bottlesToday++;
                     lastResult = "ได้ 1 ขวด: " + name;
                     notifyReward("ได้ขวด XP แล้ว 🍼", name.isEmpty() ? "เก็บได้ 1 ขวด" : "วิชา" + name + " · เก็บได้ 1 ขวด");
+                } else if (err != null) {
+                    // เซสชันจบไปแล้ว/ไม่พบ ฯลฯ — ไม่ใช่ความผิดของนักเรียน ไม่ต้องเด้ง "ขวดแตก"
+                    lastResult = err.optString("message", "");
+                } else if (res.has("state") && !res.has("reason")) {
+                    lastResult = "";
                 } else {
                     String message = res.optString("message", "ขวดแตก เริ่มนับใหม่");
                     lastResult = message;
@@ -338,7 +480,6 @@ public class FocusService extends Service {
                 clearSession();
                 // ยังปิดจออยู่และยังติดอาวุธ → เริ่มรอบใหม่ให้ต่อเนื่อง
                 if (armed && ok && isScreenDark()) {
-                    darkStartElapsed = SystemClock.elapsedRealtime();
                     requestAutoStart();
                 } else {
                     releaseWakeLock();
@@ -348,8 +489,18 @@ public class FocusService extends Service {
         });
     }
 
+    private final Runnable completeRetryRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (armed && pendingComplete) requestComplete(pendingFault);
+        }
+    };
+
     private void clearSession() {
         handler.removeCallbacks(completeRunnable);
+        handler.removeCallbacks(completeRetryRunnable);
+        pendingComplete = false;
+        pendingFault = null;
         cancelAlarm();
         sessionId = "";
         requiredMs = 0;
@@ -378,8 +529,13 @@ public class FocusService extends Service {
             int code = conn.getResponseCode();
             InputStream stream = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
             String text = readAll(stream);
-            if (text == null || text.isEmpty()) return new JSONObject();
-            JSONObject parsed = new JSONObject(text);
+            JSONObject parsed;
+            try {
+                parsed = text == null || text.isEmpty() ? new JSONObject() : new JSONObject(text);
+            } catch (Exception notJson) {
+                // หน้า error ของ proxy ฯลฯ ที่ไม่ใช่ JSON
+                parsed = new JSONObject();
+            }
             parsed.put("httpStatus", code);
             return parsed;
         } catch (Exception err) {
@@ -456,7 +612,14 @@ public class FocusService extends Service {
      */
     private void onScreenLit() {
         Log.i(TAG, "onScreenLit locked=" + isLocked() + " session=" + sessionId + " darkMs=" + darkMs());
-        if (!armed || sessionId.isEmpty()) return;
+        if (!armed) return;
+        if (sessionId.isEmpty()) {
+            // ยังไม่มีเซสชัน: เวลาที่จอดับก่อนหน้านี้ไม่ต้องจำ (กันไปรวมกับรอบถัดไป)
+            darkStartElapsed = -1;
+            handler.removeCallbacks(startRetryRunnable);
+            save();
+            return;
+        }
         handler.removeCallbacks(completeRunnable);
         closeDarkPeriod();
         save();
@@ -562,18 +725,22 @@ public class FocusService extends Service {
             .build();
     }
 
-    private void startForegroundSafely() {
+    /** คืน false ถ้าระบบไม่ยอมให้เป็น foreground service */
+    private boolean startForegroundSafely() {
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (Build.VERSION.SDK_INT >= 34) {
+                // specialUse: ไม่มีเพดาน 6 ชม./วัน แบบ dataSync บน Android 15 และสตาร์ตหลังรีบูตได้
                 startForeground(
                     NOTIFICATION_ID,
                     buildNotification(),
-                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
             } else {
                 startForeground(NOTIFICATION_ID, buildNotification());
             }
+            return true;
         } catch (Exception err) {
             Log.w(TAG, "startForeground failed: " + err.getMessage());
+            return false;
         }
     }
 
@@ -640,7 +807,8 @@ public class FocusService extends Service {
     }
 
     private void acquireWakeLock() {
-        if (wakeLock != null && wakeLock.isHeld()) return;
+        // ต่ออายุทุกครั้ง (รอบต่อกันหลายรอบ / รอบยาวกว่า 30 นาที)
+        releaseWakeLock();
         try {
             wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "focuspet:focus");
             wakeLock.setReferenceCounted(false);
@@ -665,8 +833,10 @@ public class FocusService extends Service {
 
     private void disarm() {
         armed = false;
+        if (!sessionId.isEmpty() && !pendingComplete) cancelOnServer(sessionId, "disarmed");
+        handler.removeCallbacks(startRetryRunnable);
         clearSession();
-        lastResult = "";
+        quietUntilElapsed = 0;
         save();
         unregisterScreenReceiver();
         releaseWakeLock();
@@ -703,6 +873,9 @@ public class FocusService extends Service {
             .putLong("bottlesToday", bottlesToday)
             .putInt("testSeconds", testSeconds)
             .putLong("savedAtWall", System.currentTimeMillis())
+            .putLong("bootWall", System.currentTimeMillis() - SystemClock.elapsedRealtime())
+            .putBoolean("pendingComplete", pendingComplete)
+            .putString("pendingFault", pendingFault == null ? "" : pendingFault)
             .apply();
     }
 
@@ -719,12 +892,22 @@ public class FocusService extends Service {
         lastResult = p.getString("lastResult", "");
         bottlesToday = p.getLong("bottlesToday", 0);
         testSeconds = p.getInt("testSeconds", 0);
+        pendingComplete = p.getBoolean("pendingComplete", false);
+        String fault = p.getString("pendingFault", "");
+        pendingFault = fault == null || fault.isEmpty() ? null : fault;
         // elapsedRealtime รีเซ็ตเมื่อเครื่องรีบูต — ค่าที่เก็บไว้ก่อนรีบูตใช้ไม่ได้
-        if (darkStartElapsed > SystemClock.elapsedRealtime()) {
+        // เทียบ "เวลาบูต" ที่บันทึกไว้ (คลาดเคลื่อนได้นิดหน่อยจากการปรับนาฬิกา จึงเผื่อ 2 นาที)
+        long bootNow = System.currentTimeMillis() - SystemClock.elapsedRealtime();
+        long bootSaved = p.getLong("bootWall", bootNow);
+        boolean rebooted = Math.abs(bootNow - bootSaved) > 120_000L || darkStartElapsed > SystemClock.elapsedRealtime();
+        if (rebooted && !pendingComplete) {
             darkStartElapsed = -1;
             darkAccumMs = 0;
             sessionId = "";
             requiredMs = 0;
+        } else if (rebooted) {
+            // มีผลค้างส่ง: ส่งด้วยเวลาที่นับได้ก่อนรีบูต ช่วงที่เครื่องดับไม่นับ
+            darkStartElapsed = -1;
         }
     }
 }

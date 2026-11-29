@@ -64,7 +64,11 @@ export function parseCookies(req) {
     if (idx < 0) continue;
     const key = part.slice(0, idx).trim();
     if (!key) continue;
-    out[key] = decodeURIComponent(part.slice(idx + 1).trim());
+    try {
+      out[key] = decodeURIComponent(part.slice(idx + 1).trim());
+    } catch {
+      /* คุกกี้เข้ารหัสผิดรูป — ข้ามไป */
+    }
   }
   return out;
 }

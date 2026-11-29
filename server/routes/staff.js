@@ -1,4 +1,4 @@
-import { bad, conflict, forbidden, notFound, hashPassword, randomPassword, int, num, str, oneOf, round2 } from '../lib.js';
+import { bad, conflict, forbidden, notFound, hashPassword, randomPassword, assertStrongPassword, int, num, str, oneOf, round2 } from '../lib.js';
 import { RULES, levelFromMinutes, DEFAULT_SUBJECTS, classFromGradeRoom, ensureClass } from '../game.js';
 import { destroyUserSessions } from '../session.js';
 
@@ -318,10 +318,21 @@ export default [
         .get(id);
       if (!target) throw notFound('ไม่พบนักเรียนคนนี้');
       if (user.role !== 'admin') {
+        // ต้องเป็นวิชาที่ผู้ดูแลระบบมอบหมาย — วิชาที่ครูเพิ่ม/รับเองผ่าน "เพิ่มวิชาที่ฉันสอน" ไม่นับ
+        // (ไม่งั้นครูคนไหนก็เพิ่มวิชาเข้าห้องใดก็ได้ แล้วรีเซ็ตรหัสยึดบัญชีนักเรียนห้องนั้น)
         const teaches = ctx.db
-          .prepare('SELECT 1 AS ok FROM subjects WHERE class_id = ? AND teacher_id = ? AND active = 1')
+          .prepare(
+            `SELECT 1 AS ok FROM subjects s
+              WHERE s.class_id = ? AND s.teacher_id = ? AND s.active = 1
+                AND NOT EXISTS (
+                  SELECT 1 FROM audit a
+                   WHERE a.actor_id = s.teacher_id AND a.action IN ('subject.create', 'subject.claim')
+                     AND json_extract(a.meta, '$.subjectId') = s.id)`,
+          )
           .get(target.class_id, user.id);
-        if (!teaches) throw forbidden('รีเซ็ตได้เฉพาะนักเรียนในห้องที่คุณสอน');
+        if (!teaches) {
+          throw forbidden('รีเซ็ตได้เฉพาะนักเรียนในห้องที่ผู้ดูแลระบบมอบหมายให้คุณสอน ห้องอื่นให้ผู้ดูแลระบบรีเซ็ตให้');
+        }
       }
       const temp = randomPassword(8);
       ctx.tx(() => {
@@ -363,7 +374,7 @@ export default [
       if (ctx.body.focusSeconds !== undefined)
         patch.focus_seconds = int(ctx.body.focusSeconds, { field: 'เวลาโฟกัส', min: RULES.minFocusSeconds, max: RULES.maxFocusSeconds });
       if (ctx.body.dailyCap !== undefined) patch.daily_cap = int(ctx.body.dailyCap, { field: 'ขวดต่อวัน', min: 1, max: 48 });
-      if (ctx.body.active !== undefined) patch.active = ctx.body.active ? 1 : 0;
+      if (ctx.body.active !== undefined) patch.active = [true, 1, '1', 'true'].includes(ctx.body.active) ? 1 : 0;
       const keys = Object.keys(patch);
       if (!keys.length) throw bad('ไม่มีข้อมูลที่จะแก้ไข');
       ctx.db.prepare(`UPDATE subjects SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map((k) => patch[k]), subject.id);
@@ -445,16 +456,18 @@ export default [
       const user = ctx.requireUser();
       if (user.role !== 'admin') throw forbidden();
       const username = str(ctx.body.username, { field: 'ชื่อผู้ใช้', min: 3, max: 24, pattern: /^[a-zA-Z0-9._-]+$/ }).toLowerCase();
-      const password = str(ctx.body.password, { field: 'รหัสผ่าน', min: 8, max: 128, trim: false });
+      // บัญชีครู/แอดมินใช้นโยบายรหัสผ่านเข้ม และต้องเปลี่ยนรหัสเองตอนเข้าครั้งแรก
+      const password = assertStrongPassword(ctx.body.password, { username, field: 'รหัสผ่าน' });
       const displayName = str(ctx.body.displayName, { field: 'ชื่อที่แสดง', min: 2, max: 40 });
       const role = oneOf(ctx.body.role ?? 'teacher', ['teacher', 'admin'], 'บทบาท');
       const classId = ctx.body.classId ? int(ctx.body.classId, { field: 'ห้อง', min: 1 }) : null;
+      if (classId && !ctx.db.prepare('SELECT 1 AS ok FROM classes WHERE id = ?').get(classId)) throw notFound('ไม่พบห้องเรียนนี้');
       if (ctx.db.prepare('SELECT id FROM users WHERE username = ?').get(username)) throw conflict('ชื่อผู้ใช้นี้ถูกใช้แล้ว');
       const id = Number(
         ctx.db
           .prepare(
-            `INSERT INTO users (username, password_hash, role, display_name, class_id, created_at)
-             VALUES (?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO users (username, password_hash, role, display_name, class_id, created_at, must_change_password)
+             VALUES (?, ?, ?, ?, ?, ?, 1)`,
           )
           .run(username, hashPassword(password), role, displayName, classId, ctx.now).lastInsertRowid,
       );

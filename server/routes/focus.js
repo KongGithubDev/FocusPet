@@ -192,6 +192,8 @@ function currentPeriod(ctx, classId) {
     .map((p) => ({ p, start: minutesOfDay(p?.start), end: minutesOfDay(p?.end) }))
     .filter((x) => x.start !== null && x.end !== null);
   const day = (Array.isArray(data?.days) ? data.days : []).find((d) => Number(d?.day) === weekday);
+  // วันที่ไม่มีในตาราง (เช่น เสาร์-อาทิตย์) = ไม่มีเรียน
+  if (!day) return null;
   const slotOf = (x) => day?.slots?.[String(x.p.no)] ?? null;
 
   let hit = periods.find((x) => minutes >= x.start && minutes < x.end);
@@ -479,7 +481,7 @@ export default [
       const nativeMs = Number(ctx.body.nativeMs);
       const hasNative = Number.isFinite(nativeMs) && nativeMs > 0;
       const platform = typeof ctx.body.platform === 'string' ? ctx.body.platform.slice(0, 12) : null;
-      const clientFault = typeof ctx.body.clientFault === 'string' ? ctx.body.clientFault.slice(0, 24) : null;
+      let clientFault = typeof ctx.body.clientFault === 'string' ? ctx.body.clientFault.slice(0, 24) : null;
 
       let gapMs = hasClaim ? Math.min(serverGapMs, claimedMs + 5_000) : serverGapMs;
       if (hasNative) {
@@ -492,6 +494,10 @@ export default [
       if (!hasNative && row.beat_count < 2) flags.push('low_beats');
 
       // แอปแจ้งเองว่าโดนขัดจังหวะ (สลับแอป / ปลดล็อกก่อนเวลา) → ขวดแตกทันที
+      // เวลาที่แอปอ้างว่าจอดับ มากกว่าเวลาที่ผ่านไปจริงตั้งแต่เริ่มเซสชัน = ค่าผิดปกติ ให้ครูตรวจ
+      if (hasNative && nativeMs > elapsedMs + 15_000) flags.push('native_implausible');
+      // ครบเวลาแล้วค่อยตื่น ไม่ถือว่าขวดแตก
+      if (clientFault && gapMs >= requiredMs) clientFault = null;
       if (clientFault) {
         failTheSession(ctx, row, { reason: clientFault, gapMs, flags: [...flags, clientFault], nativeMs, platform });
         return {

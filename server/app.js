@@ -122,7 +122,11 @@ function match(compiled, method, segments) {
       if (typeof part === 'string') {
         if (part !== segments[i]) continue outer;
       } else {
-        params[part.param] = decodeURIComponent(segments[i]);
+        try {
+          params[part.param] = decodeURIComponent(segments[i]);
+        } catch {
+          continue outer;
+        }
       }
     }
     return { handler: route.handler, params };

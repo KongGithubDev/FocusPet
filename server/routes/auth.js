@@ -57,7 +57,8 @@ export default [
     '/api/auth/register',
     async (ctx) => {
       const { db, body, now, ip, req, res } = ctx;
-      ctx.limiter.check(`register:${ip}`, 8, 3600_000);
+      // ทั้งห้องมักใช้ Wi-Fi โรงเรียนไอพีเดียวกัน จึงเผื่อโควตาต่อไอพีไว้มาก
+      ctx.limiter.check(`register:${ip}`, 200, 3600_000);
 
       const username = str(body.username, {
         field: 'รหัสประจำตัว',
@@ -90,7 +91,8 @@ export default [
       ctx.tx(() => {
         // ห้องนี้ยังไม่มีในระบบ → สร้างให้เลย (อยู่ใน transaction เดียวกับการสร้างบัญชี)
         const klass = ensureClass(db, room, now);
-        if (klass.created) {
+        const hasSubjects = db.prepare('SELECT 1 AS ok FROM subjects WHERE class_id = ? AND active = 1').get(klass.id);
+        if (klass.created || !hasSubjects) {
           // ห้องใหม่ต้องมีวิชาให้เก็บขวดได้ทันที ไม่งั้นนักเรียนสมัครแล้วเล่นไม่ได้
           const subjects = addDefaultSubjects(db, klass.id, now);
           ctx.audit(null, 'class.auto_create', { code: room.code, name: room.name, via: 'register', subjects });
@@ -124,7 +126,7 @@ export default [
       const username = str(body.username, { field: 'ชื่อผู้ใช้', min: 1, max: 64 }).toLowerCase();
       const password = str(body.password, { field: 'รหัสผ่าน', min: 1, max: 128, trim: false });
 
-      ctx.limiter.check(`login:${ip}`, 20, 300_000);
+      ctx.limiter.check(`login:${ip}`, 300, 300_000);
       ctx.limiter.check(`login:${ip}:${sha256(username)}`, 8, 300_000);
 
       const row = db.prepare('SELECT * FROM users WHERE username = ?').get(username);

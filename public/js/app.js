@@ -542,9 +542,11 @@ function openAccountSheet() {
         } catch {
           /* ถึงจะพลาดก็ยังออกจากเครื่องนี้ให้ */
         }
+        if (screenState.autoAvailable()) await screenState.disarm();
         endpoint.setToken('');
         state.me = null;
         state.homeState = {};
+        state.autoTried = false;
         clearOverlays();
         location.hash = '';
         toast('ออกจากระบบทุกเครื่องแล้ว', 'ok');
@@ -754,7 +756,12 @@ async function viewHome() {
   // ครอบคลุมทั้ง service ถูกระบบฆ่า, ย้ายเซิร์ฟเวอร์, เปลี่ยนรหัสผ่าน และล็อกอินบัญชีใหม่
   // (arm ซ้ำปลอดภัย — service แค่รับค่าใหม่ ไม่รีเซ็ตรอบที่กำลังนับอยู่)
   if (autoArmed && endpoint.base && storedToken()) {
-    screenState.arm({ baseUrl: endpoint.base, token: storedToken(), testSeconds: testSeconds() });
+    // ส่งค่าใหม่ให้ service เฉพาะเมื่อจำเป็น (service ตาย / ย้ายเซิร์ฟเวอร์ / เปลี่ยนค่าทดสอบ)
+    // หน้าแรกรีเฟรชทุก 20 วิ ไม่ต้องสั่ง service ทุกครั้ง
+    if (auto.serviceRunning === false || auto.baseUrl !== endpoint.base || Number(auto.testSeconds ?? 0) !== testSeconds() || state.autoToken !== storedToken()) {
+      state.autoToken = storedToken();
+      screenState.arm({ baseUrl: endpoint.base, token: storedToken(), testSeconds: testSeconds() });
+    }
   } else if (screenState.autoAvailable() && !state.autoTried && endpoint.base && storedToken()) {
     // โหมดอัตโนมัติเป็นทางเดียวในการเก็บขวด → เปิดให้เองเลย (ลองครั้งเดียวต่อการเปิดแอป กันวนซ้ำ)
     state.autoTried = true;
@@ -2339,6 +2346,9 @@ window.addEventListener('auth:lost', () => {
   // เปิดแอปครั้งแรก/ยังไม่เคยล็อกอิน ก็ได้ 401 เหมือนกัน — เตือน "หมดอายุ" เฉพาะคนที่เคยล็อกอินอยู่จริง
   const wasSignedIn = Boolean(state.me?.user);
   state.me = null;
+  state.autoTried = false;
+  // โทเคนใช้ไม่ได้แล้ว — หยุด service ด้วย ไม่งั้นมันจะยิงคำขอด้วยโทเคนเก่าไปเรื่อย ๆ
+  if (wasSignedIn && screenState.autoAvailable()) screenState.disarm();
   clearOverlays();
   renderAuth();
   if (wasSignedIn) toast('เซสชันหมดอายุ เข้าสู่ระบบอีกครั้งนะ', 'error');

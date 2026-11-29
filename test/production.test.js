@@ -1263,3 +1263,59 @@ describe('โหมดอัตโนมัติ: นอกคาบเรี�
     await student.post('/api/focus/cancel', { sessionId: res.data.session.id, reason: 'ทดสอบ' });
   });
 });
+
+describe('บั๊กที่เจอจากการทดสอบทั้งระบบ', () => {
+  test('ลูบหัว/ให้ขนม ต้องคิดค่าที่ลดลงตามเวลาก่อน ไม่รีเซ็ตกลับเต็ม', async () => {
+    const kid = await registerStudent('decaykid');
+    const id = app.db.prepare("SELECT id FROM users WHERE username = 'decaykid'").get().id;
+    app.db.prepare('UPDATE pets SET fullness = 70, happiness = 70, decays_at = ? WHERE user_id = ?').run(clock - 10 * 3600_000, id);
+    clock += 60_000;
+    const pat = await kid.post('/api/pet/pat', {});
+    assert.equal(pat.status, 200, JSON.stringify(pat.data));
+    assert.ok(pat.data.pet.happiness < 40, `happiness ${pat.data.pet.happiness} ต้องยังต่ำหลังทิ้งไว้ 10 ชม.`);
+    assert.ok(pat.data.pet.fullness < 40, `fullness ${pat.data.pet.fullness} ต้องไม่เด้งกลับ`);
+  });
+
+  test('วันที่ไม่มีในตาราง (เสาร์-อาทิตย์) ไม่ใช่คาบเรียน', async () => {
+    const classId = makeClass('TEST-WKND', 'ห้องวันหยุด');
+    const subject = makeSubject(classId, 'คณิตศาสตร์');
+    const admin = await adminClient();
+    assert.equal((await admin.patch(`/api/admin/timetables/${classId}`, { timetable: autoTimetable(subject) })).status, 200);
+    const kid = await registerStudent('wkndkid', 'TEST-WKND');
+    clock = Date.UTC(2027, 0, 10, 3, 30); // อาทิตย์ 10:30 เวลาไทย (คาบ 3 ถ้าเป็นวันจันทร์)
+    const res = await kid.get('/api/focus/suggest');
+    assert.equal(res.data.inClass, false);
+    assert.equal((await kid.post('/api/focus/auto', {})).status, 409);
+  });
+
+  test('ห้องที่สร้างไว้แล้วแต่ยังไม่มีวิชา → สมัครแล้วได้วิชาตั้งต้น', async () => {
+    makeClass('M614', 'ม.6/14');
+    const c = client();
+    const reg = await c.post('/api/auth/register', {
+      username: 'emptyroom', password: '123456', displayName: 'ห้อง ว่าง', grade: 6, room: 14,
+      petName: 'โมจิ', species: 'cat', consent: true,
+    });
+    assert.equal(reg.status, 200, JSON.stringify(reg.data));
+    const me = await c.get('/api/me');
+    assert.ok(me.data.wallets.length >= 5);
+  });
+
+  test('แอดมินสร้างบัญชีครูด้วยรหัสอ่อนไม่ได้ และครูต้องเปลี่ยนรหัสตอนเข้าครั้งแรก', async () => {
+    const admin = await adminClient();
+    const weak = await admin.post('/api/admin/users', { username: 'kru.weak', password: 'password', displayName: 'ครูอ่อน' });
+    assert.equal(weak.status, 400);
+    const ok = await admin.post('/api/admin/users', { username: 'kru.new', password: 'Teach4Kids', displayName: 'ครูใหม่' });
+    assert.equal(ok.status, 200, JSON.stringify(ok.data));
+    const login = await client().post('/api/auth/login', { username: 'kru.new', password: 'Teach4Kids' });
+    assert.equal(login.data.mustChangePassword, true);
+    const badClass = await admin.post('/api/admin/users', { username: 'kru.bad', password: 'Teach4Kids', displayName: 'ครูห้องผิด', classId: 99999 });
+    assert.equal(badClass.status, 404);
+  });
+
+  test('URL/คุกกี้เข้ารหัสผิดรูปต้องไม่ทำให้เซิร์ฟเวอร์ล่ม', async () => {
+    const res = await fetch(`${base}/api/subjects/%/summary`);
+    assert.notEqual(res.status, 500);
+    const cookie = await fetch(`${base}/api/meta`, { headers: { cookie: 'fp_sid=%E0%A4' } });
+    assert.equal(cookie.status, 200);
+  });
+});

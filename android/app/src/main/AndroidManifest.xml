@@ -26,11 +26,16 @@
         </activity>
 
         <!-- โหมดอัตโนมัติ: นับเวลาโฟกัสและคุยกับเซิร์ฟเวอร์ต่อแม้ปิดจอหรือปิดแอป -->
+        <!-- specialUse: นับเวลาจอดับต่อเนื่องทั้งวันเรียน (dataSync ถูกจำกัด 6 ชม./วัน บน Android 15) -->
         <service
             android:name=".FocusService"
             android:exported="false"
-            android:foregroundServiceType="dataSync"
-            android:stopWithTask="false" />
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Measures how long the screen stays off during class so students earn focus rewards" />
+        </service>
 
         <!-- เปิดโหมดอัตโนมัติกลับมาเองหลังเครื่องรีสตาร์ต (เฉพาะเมื่อนักเรียนเคยเปิดไว้) -->
         <receiver
@@ -60,7 +65,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- โหมดอัตโนมัติ: foreground service + ปลุกตัวเองตอนครบเวลา + แจ้งเตือน + สตาร์ตหลังรีบูต -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
