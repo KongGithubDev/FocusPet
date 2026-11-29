@@ -2,6 +2,7 @@ import {
   hashPassword,
   verifyPassword,
   assertStrongPassword,
+  assertStudentPassword,
   str,
   int,
   bad,
@@ -12,11 +13,28 @@ import {
 } from '../lib.js';
 import { createSession, destroySession, destroyUserSessions, COOKIE_NAME } from '../session.js';
 import { SPECIES_IDS } from '../game.js';
-import { STUDENT_ID, lookupStudent } from '../roster.js';
+import { lookupStudent } from '../roster.js';
 // อ่านสวิตช์โหมดทดสอบจากที่เดียว (server/routes/focus.js) ไม่อ่าน env ซ้ำสองที่
 import { TEST_MODE, TEST_MIN_SECONDS } from './focus.js';
 
 const USERNAME = /^[a-zA-Z0-9._-]{3,24}$/;
+
+/** ระดับชั้นที่สมัครได้: ม.1–ม.6 */
+export const GRADES = [1, 2, 3, 4, 5, 6];
+
+/**
+ * ห้องเรียนจากฟอร์มสมัคร: ชั้น (ม.1–6) + ห้องที่ (1–99) → รหัส M613 / ชื่อ ม.6/13
+ * รูปแบบเดียวกับรหัสห้องในทะเบียนนักเรียน ยังรับ classCode แบบเดิมได้ (แอปรุ่นเก่า)
+ */
+function classFromBody(body) {
+  if (body.grade !== undefined || body.room !== undefined) {
+    const grade = int(body.grade, { field: 'ชั้น', min: 1, max: 6 });
+    const room = int(body.room, { field: 'ห้องที่', min: 1, max: 99 });
+    return { code: `M${grade}${room}`, name: `ม.${grade}/${room}` };
+  }
+  const code = str(body.classCode, { field: 'ชั้นและห้อง', min: 2, max: 24 }).toUpperCase();
+  return { code, name: code };
+}
 
 /** แอป Android (origin https://localhost) ใช้คุกกี้ข้ามโดเมนไม่ได้ จึงขอ token กลับไปใช้ Bearer */
 const wantsToken = (body) => body.client === 'native' || body.client === 'android';
@@ -46,7 +64,7 @@ export default [
         max: 24,
         pattern: USERNAME,
       }).toLowerCase();
-      const password = assertStrongPassword(body.password, { username, field: 'รหัสผ่าน' });
+      const password = assertStudentPassword(body.password, { username, field: 'รหัสผ่าน' });
 
       // PDPA: ต้องรับทราบประกาศความเป็นส่วนตัวก่อน จึงจะเก็บชื่อ-นามสกุลและรหัสประจำตัวได้
       if (body.consent !== true) {
@@ -54,37 +72,26 @@ export default [
       }
 
       // รหัสประจำตัวที่อยู่ในทะเบียน → ชื่อ-นามสกุลและห้องมาจากทะเบียน ไม่ต้องกรอกเอง
-      // ไม่อยู่ในทะเบียน (เช่น นักเรียนย้ายเข้าใหม่ที่ฝ่ายทะเบียนยังไม่ได้ส่งรายชื่อ) → สมัครได้
-      // โดยกรอกชื่อ-นามสกุลและรหัสห้องเอง ห้องต้องมีอยู่ในระบบแล้ว
+      // ไม่อยู่ในทะเบียน → กรอกชื่อ-นามสกุล + ชั้น/ห้องเอง ห้องที่ยังไม่มีในระบบจะถูกสร้างให้
       const roster = lookupStudent(db, username);
-      const hasManualDetails =
-        String(body.displayName ?? '').trim() !== '' && String(body.classCode ?? '').trim() !== '';
-      if (STUDENT_ID.test(username) && !roster && !hasManualDetails) {
-        throw bad(
-          'ไม่พบรหัสประจำตัวนี้ในทะเบียนนักเรียน กรอกชื่อ-นามสกุลและรหัสห้องเพื่อสมัครได้เลย',
-          'roster_not_found',
-        );
-      }
 
       const displayName = roster
         ? roster.name
-        : str(body.displayName, { field: 'ชื่อที่แสดง', min: 2, max: 40 });
-      const classCode = roster
-        ? roster.classCode
-        : str(body.classCode, { field: 'รหัสห้อง', min: 3, max: 24 }).toUpperCase();
+        : str(body.displayName, { field: 'ชื่อ-นามสกุล', min: 2, max: 40 });
+      const room = roster ? { code: roster.classCode, name: roster.className } : classFromBody(body);
       const species = oneOf(body.species ?? 'cat', SPECIES_IDS, 'สัตว์เลี้ยง');
       const petName = str(body.petName ?? 'เจ้าขวดน้อย', { field: 'ชื่อสัตว์เลี้ยง', min: 1, max: 20 });
 
-      let klass = db.prepare('SELECT id FROM classes WHERE code = ?').get(classCode);
-      if (!klass && roster) {
-        // ห้องของนักเรียนใหม่ในทะเบียนยังไม่มีในระบบ → สร้างให้เลย
+      let klass = db.prepare('SELECT id FROM classes WHERE code = ?').get(room.code);
+      if (!klass) {
+        // ห้องนี้ยังไม่มีในระบบ → สร้างให้เลย (ครู/แอดมินเพิ่มวิชาให้ห้องภายหลัง)
         const classId = Number(
-          db.prepare('INSERT INTO classes (name, code, created_at) VALUES (?, ?, ?)').run(roster.className, classCode, now)
+          db.prepare('INSERT INTO classes (name, code, created_at) VALUES (?, ?, ?)').run(room.name, room.code, now)
             .lastInsertRowid,
         );
+        ctx.audit(null, 'class.auto_create', { code: room.code, name: room.name, via: 'register' });
         klass = { id: classId };
       }
-      if (!klass) throw bad('ไม่พบรหัสห้องเรียนนี้ ตรวจสอบกับครูอีกครั้งนะ', 'class_not_found');
 
       const exists = db.prepare('SELECT id FROM users WHERE username = ?').get(username);
       if (exists) throw conflict('ชื่อผู้ใช้นี้ถูกใช้แล้ว', 'username_taken');
@@ -199,7 +206,8 @@ export default [
       const user = ctx.requireUser();
       ctx.limiter.check(`password:${user.id}`, 10, 3600_000);
       const current = str(ctx.body.currentPassword, { field: 'รหัสผ่านเดิม', min: 1, max: 128, trim: false });
-      const next = assertStrongPassword(ctx.body.newPassword, { username: user.username, field: 'รหัสผ่านใหม่' });
+      const check = user.role === 'student' ? assertStudentPassword : assertStrongPassword;
+      const next = check(ctx.body.newPassword, { username: user.username, field: 'รหัสผ่านใหม่' });
       const row = ctx.db.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id);
       if (!verifyPassword(current, row.password_hash)) throw unauthorized('รหัสผ่านเดิมไม่ถูกต้อง');
       if (verifyPassword(next, row.password_hash)) throw bad('รหัสผ่านใหม่ต้องไม่ซ้ำกับรหัสผ่านเดิม', 'password_reused');

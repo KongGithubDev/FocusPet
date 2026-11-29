@@ -158,7 +158,7 @@ function renderAuth() {
           <div class="roster-hit" data-roster hidden></div>
           <div class="field">
             <label for="password">รหัสผ่าน</label>
-            <input id="password" name="password" type="password" autocomplete="${tab === 'login' ? 'current-password' : 'new-password'}" required placeholder="อย่างน้อย 8 ตัวอักษร" />
+            <input id="password" name="password" type="password" autocomplete="${tab === 'login' ? 'current-password' : 'new-password'}" required placeholder="${tab === 'login' ? '' : 'อย่างน้อย 6 ตัว'}" />
           </div>
           ${
             tab === 'register'
@@ -168,9 +168,18 @@ function renderAuth() {
                 <label for="displayName">ชื่อ-นามสกุล</label>
                 <input id="displayName" name="displayName" maxlength="40" required placeholder="เช่น วัชรพงศ์ นามแสง" />
               </div>
-              <div class="field">
-                <label for="classCode">รหัสห้อง</label>
-                <input id="classCode" name="classCode" autocapitalize="characters" required placeholder="เช่น M613" />
+              <div class="field-row">
+                <div class="field">
+                  <label for="grade">ชั้น</label>
+                  <select id="grade" name="grade" required>
+                    <option value="" disabled selected>เลือกชั้น</option>
+                    ${[1, 2, 3, 4, 5, 6].map((g) => `<option value="${g}">ม.${g}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="room">ห้องที่</label>
+                  <input id="room" name="room" type="number" inputmode="numeric" min="1" max="99" required placeholder="เช่น 13" />
+                </div>
               </div>
             </div>
             <div class="field">
@@ -248,7 +257,7 @@ function renderAuth() {
         } else {
           hit.hidden = true;
           setManual(true);
-          hint.textContent = 'ไม่พบรหัสนี้ในทะเบียน — กรอกรายละเอียดเองได้';
+          hint.textContent = 'ไม่พบรหัสนี้ในทะเบียน — กรอกชื่อ ชั้น และห้องเองได้เลย';
         }
       } catch {
         /* ออฟไลน์: ให้กรอกเองเหมือนเดิม */
@@ -286,7 +295,8 @@ function renderAuth() {
           username: data.username,
           password: data.password,
           displayName: data.displayName,
-          classCode: data.classCode,
+          grade: data.grade,
+          room: data.room,
           petName: data.petName,
           species: state.authSpecies,
           consent: form.querySelector('#consent')?.checked === true,
@@ -348,11 +358,11 @@ function renderPasswordChange({ forced = false, username = '' } = {}) {
           <div class="field">
             <label for="newPassword">รหัสผ่านใหม่</label>
             <input id="newPassword" name="newPassword" type="password" autocomplete="new-password" required
-              minlength="8" placeholder="อย่างน้อย 8 ตัว มีทั้งตัวอักษรและตัวเลข" />
+              minlength="6" placeholder="นักเรียน 6 ตัวขึ้นไป · ครู/แอดมิน 8 ตัว มีทั้งตัวอักษรและตัวเลข" />
           </div>
           <div class="field">
             <label for="confirmPassword">พิมพ์รหัสผ่านใหม่อีกครั้ง</label>
-            <input id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" required minlength="8" />
+            <input id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" required minlength="6" />
           </div>
           <button class="btn btn-primary btn-block" type="submit">บันทึกรหัสผ่านใหม่</button>
           <button class="btn btn-block btn-ghost" type="button" data-action="back-to-login">ออกจากระบบ</button>

@@ -112,22 +112,25 @@ describe('auth', () => {
     assert.ok(me.data.wallets.every((w) => w.bottles === 0));
   });
 
-  test('rejects a wrong password and unknown class code', async () => {
+  test('rejects a wrong password; an unknown class is created on register', async () => {
     const c = client();
     const bad = await c.post('/api/auth/login', { username: 'alice', password: 'nope-nope' });
     assert.equal(bad.status, 401);
 
-    const noClass = await client().post('/api/auth/register', {
+    const ghost = client();
+    const reg = await ghost.post('/api/auth/register', {
       username: 'ghost',
       password: STRONG,
       displayName: 'โกสต์',
-      classCode: 'NOPE',
+      grade: 4,
+      room: 7,
       petName: 'ผี',
       species: 'cat',
       consent: true,
     });
-    assert.equal(noClass.status, 400);
-    assert.equal(noClass.data.error.code, 'class_not_found');
+    assert.equal(reg.status, 200, JSON.stringify(reg.data));
+    const me = await ghost.get('/api/me');
+    assert.equal(me.data.user.class.name, 'ม.4/7');
   });
 
   test('protected routes require login', async () => {
@@ -419,7 +422,7 @@ describe('student id roster', () => {
     assert.equal(login.status, 200);
   });
 
-  test('an unknown student id cannot register', async () => {
+  test('an unknown student id must give a name to register', async () => {
     const res = await client().post('/api/auth/register', {
       username: '99999',
       password: STRONG,
@@ -428,7 +431,8 @@ describe('student id roster', () => {
       consent: true,
     });
     assert.equal(res.status, 400);
-    assert.equal(res.data.error.code, 'roster_not_found');
+    assert.match(res.data.error.message, /ชื่อ/);
+    // 'roster_not_found');
   });
 });
 
